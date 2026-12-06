@@ -555,11 +555,12 @@ TEST_CASE("npf_parse_format_spec") {
       REQUIRE(npf_parse_format_spec("%w16s", &spec) == 5);
       REQUIRE(npf_parse_format_spec("%w8c", &spec) == 4);
 #if (NANOPRINTF_USE_WIDE_FORMAT_SPECIFIERS == 1) && (NPF_W_BITS_MAX == 64)
-      // Where 'w64' resolves to 'l', it still must not make "s" and "c" wide.
+      // 'w64' resolves to 'l' on LP64 and to 'll' on ILP32 and LLP64. Only 'l'
+      // makes "s" and "c" wide, and a 'wN' must not.
       REQUIRE(npf_parse_format_spec("%w64s", &spec) == 5);
-      REQUIRE(spec.length_modifier == NPF_FMT_SPEC_LEN_MOD_NONE);
+      REQUIRE(spec.length_modifier != NPF_FMT_SPEC_LEN_MOD_LONG);
       REQUIRE(npf_parse_format_spec("%wf64c", &spec) == 6);
-      REQUIRE(spec.length_modifier == NPF_FMT_SPEC_LEN_MOD_NONE);
+      REQUIRE(spec.length_modifier != NPF_FMT_SPEC_LEN_MOD_LONG);
 #endif
     }
 #endif
