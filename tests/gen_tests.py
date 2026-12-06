@@ -45,6 +45,7 @@ FLAGS = [
     "NANOPRINTF_USE_FLOAT_SHORTEST_FORMAT_SPECIFIER",
     "NANOPRINTF_USE_FIXED_WIDTH_FORMAT_SPECIFIERS",
     "NANOPRINTF_USE_DIVISION_FREE_CONVERSION",
+    "NANOPRINTF_USE_WIDE_FORMAT_SPECIFIERS",
 ]
 
 # Flags that are only meaningful when NANOPRINTF_USE_FLOAT_FORMAT_SPECIFIERS is 1.
@@ -88,6 +89,21 @@ FIXED_WIDTH_VARIED = {
 }
 
 
+# "%lc" and "%ls" share the 'l' modifier with "%ll" and the string path with
+# field width and precision, and single precision's C11 _Generic wrapper needs
+# entries for wchar_t pointers. Fixed-width 'wN' can resolve to 'l' too; the unit
+# build covers that pairing, since fixed-width needs small=1 here. The other flags
+# do not reach the wide paths, so they are pinned to 0.
+WIDE_VARIED = {
+    "NANOPRINTF_USE_WIDE_FORMAT_SPECIFIERS",
+    "NANOPRINTF_USE_FIELD_WIDTH_FORMAT_SPECIFIERS",
+    "NANOPRINTF_USE_PRECISION_FORMAT_SPECIFIERS",
+    "NANOPRINTF_USE_LARGE_FORMAT_SPECIFIERS",
+    "NANOPRINTF_USE_FLOAT_FORMAT_SPECIFIERS",
+    "NANOPRINTF_USE_FLOAT_SINGLE_PRECISION",
+}
+
+
 def valid_combos() -> list[dict[str, int]]:
     """Return every valid flag combination.
 
@@ -95,6 +111,7 @@ def valid_combos() -> list[dict[str, int]]:
       - every flag in FLOAT_DEPENDENT_FLAGS requires float=1
       - float=1 + precision=0 is sampled over NO_PRECISION_FLOAT_VARIED only
       - fixed-width=1 requires small=1, and is sampled over FIXED_WIDTH_VARIED only
+      - wide=1 is sampled over WIDE_VARIED only
     """
     combos = []
     for bits in itertools.product((0, 1), repeat=len(FLAGS)):
@@ -106,6 +123,10 @@ def valid_combos() -> list[dict[str, int]]:
         if combo["NANOPRINTF_USE_FIXED_WIDTH_FORMAT_SPECIFIERS"] == 1 and (
             combo["NANOPRINTF_USE_SMALL_FORMAT_SPECIFIERS"] == 0
             or any(v == 1 for k, v in combo.items() if k not in FIXED_WIDTH_VARIED)
+        ):
+            continue
+        if combo["NANOPRINTF_USE_WIDE_FORMAT_SPECIFIERS"] == 1 and any(
+            v == 1 for k, v in combo.items() if k not in WIDE_VARIED
         ):
             continue
         if (
@@ -136,6 +157,7 @@ def combo_label(combo: dict[str, int], lang: str) -> str:
         "NANOPRINTF_USE_FLOAT_SHORTEST_FORMAT_SPECIFIER": "shortest",
         "NANOPRINTF_USE_FIXED_WIDTH_FORMAT_SPECIFIERS": "fixedw",
         "NANOPRINTF_USE_DIVISION_FREE_CONVERSION": "divfree",
+        "NANOPRINTF_USE_WIDE_FORMAT_SPECIFIERS": "wide",
     }
     parts = [f"{short[k]}={v}" for k, v in combo.items()]
     return f"[{lang}] " + " ".join(parts)
@@ -322,9 +344,9 @@ def write_compile_commands(
         "/wd4475",
         "/wd4476",
         "/wd4477",
-        # nanoprintf prints %lc and %ls verbatim and consumes nothing, so their
-        # tests pass the int a following %d reads, which MSVC's format checker
-        # flags against the wide conversion.
+        # Without wide support nanoprintf prints %lc and %ls verbatim and
+        # consumes nothing, so those tests pass the int a following %d reads,
+        # which MSVC's format checker flags against the wide conversion.
         "/wd4313",
         "/wd4505",
         "/wd4778",

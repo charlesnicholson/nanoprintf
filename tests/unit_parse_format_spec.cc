@@ -348,12 +348,40 @@ TEST_CASE("npf_parse_format_spec") {
       REQUIRE(spec.length_modifier == NPF_FMT_SPEC_LEN_MOD_LONG);
     }
 
+#if NANOPRINTF_USE_WIDE_FORMAT_SPECIFIERS == 1
+    SUBCASE("l with c or s is wide, and parses") {
+      REQUIRE(npf_parse_format_spec("%lc", &spec) == 3);
+      REQUIRE(spec.conv_spec == NPF_FMT_SPEC_CONV_CHAR);
+      REQUIRE(spec.length_modifier == NPF_FMT_SPEC_LEN_MOD_LONG);
+      REQUIRE(npf_parse_format_spec("%ls", &spec) == 3);
+      REQUIRE(spec.conv_spec == NPF_FMT_SPEC_CONV_STRING);
+      REQUIRE(spec.length_modifier == NPF_FMT_SPEC_LEN_MOD_LONG);
+      REQUIRE(npf_parse_format_spec("%lC", &spec) == 3);
+      REQUIRE(npf_parse_format_spec("%lS", &spec) == 3);
+    }
+
+    SUBCASE("S and C are wide; hS stays narrow, as MSVC reads it") {
+      REQUIRE(npf_parse_format_spec("%S", &spec) == 2);
+      REQUIRE(spec.conv_spec == NPF_FMT_SPEC_CONV_STRING);
+      REQUIRE(spec.length_modifier == NPF_FMT_SPEC_LEN_MOD_LONG);
+      REQUIRE(npf_parse_format_spec("%C", &spec) == 2);
+      REQUIRE(spec.conv_spec == NPF_FMT_SPEC_CONV_CHAR);
+      REQUIRE(spec.length_modifier == NPF_FMT_SPEC_LEN_MOD_LONG);
+      REQUIRE(npf_parse_format_spec("%s", &spec) == 2);
+      REQUIRE(spec.length_modifier == NPF_FMT_SPEC_LEN_MOD_NONE);
+#if NANOPRINTF_USE_SMALL_FORMAT_SPECIFIERS == 1
+      REQUIRE(npf_parse_format_spec("%hS", &spec) == 3);
+      REQUIRE(spec.length_modifier == NPF_FMT_SPEC_LEN_MOD_SHORT);
+#endif
+    }
+#else
     SUBCASE("l with c or s is wide, which needs wcrtomb, and does not parse") {
       REQUIRE(!npf_parse_format_spec("%lc", &spec));
       REQUIRE(!npf_parse_format_spec("%ls", &spec));
       REQUIRE(!npf_parse_format_spec("%lC", &spec));
       REQUIRE(!npf_parse_format_spec("%lS", &spec));
     }
+#endif
 
 #if NANOPRINTF_USE_LARGE_FORMAT_SPECIFIERS == 1
     SUBCASE("ll") {
@@ -526,6 +554,14 @@ TEST_CASE("npf_parse_format_spec") {
       REQUIRE(npf_parse_format_spec("%w8f", &spec) == 4);
       REQUIRE(npf_parse_format_spec("%w16s", &spec) == 5);
       REQUIRE(npf_parse_format_spec("%w8c", &spec) == 4);
+#if (NANOPRINTF_USE_WIDE_FORMAT_SPECIFIERS == 1) && (NPF_W_BITS_MAX == 64)
+      // 'w64' resolves to 'l' on LP64 and to 'll' on ILP32 and LLP64. Only 'l'
+      // makes "s" and "c" wide, and a 'wN' must not.
+      REQUIRE(npf_parse_format_spec("%w64s", &spec) == 5);
+      REQUIRE(spec.length_modifier != NPF_FMT_SPEC_LEN_MOD_LONG);
+      REQUIRE(npf_parse_format_spec("%wf64c", &spec) == 6);
+      REQUIRE(spec.length_modifier != NPF_FMT_SPEC_LEN_MOD_LONG);
+#endif
     }
 #endif
   }

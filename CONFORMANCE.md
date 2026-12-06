@@ -43,6 +43,7 @@ A conforming `printf` accepts every flag, length modifier, and conversion specif
 | `NANOPRINTF_USE_SMALL_FORMAT_SPECIFIERS` | `hh`, `h` | 1 |
 | `NANOPRINTF_USE_LARGE_FORMAT_SPECIFIERS` | `ll`, `j`, `z`, `t` | 0 |
 | `NANOPRINTF_USE_FIXED_WIDTH_FORMAT_SPECIFIERS` | `wN`, `wfN` (C23) | 0 |
+| `NANOPRINTF_USE_WIDE_FORMAT_SPECIFIERS` | `lc`, `ls` (and `C`, `S`), passed through without conversion | 0 |
 | `NANOPRINTF_USE_FLOAT_FORMAT_SPECIFIERS` | `f`, `F`, and the `L` modifier | 1 |
 | `NANOPRINTF_USE_FLOAT_SCI_FORMAT_SPECIFIER` | `e`, `E` | 0 |
 | `NANOPRINTF_USE_FLOAT_SHORTEST_FORMAT_SPECIFIER` | `g`, `G` | 0 |
@@ -50,7 +51,7 @@ A conforming `printf` accepts every flag, length modifier, and conversion specif
 | `NANOPRINTF_USE_BINARY_FORMAT_SPECIFIERS` | `b`, `B` (C23) | 0 |
 | `NANOPRINTF_USE_WRITEBACK_FORMAT_SPECIFIERS` | `n` | 0 |
 
-The Default column is the configuration nanoprintf picks when none of its options are defined. In that configuration `%lld`, `%zu`, `%jd`, `%td`, `%e`, `%g`, `%a`, `%b`, and `%n` do not convert. A build has every C11 feature only when every row except the two C23 rows is enabled. It has every C23 feature only when every row is enabled. See the README's [Configuration](README.md#configuration) section for the rules on defining the options.
+The Default column is the configuration nanoprintf picks when none of its options are defined. In that configuration `%lld`, `%zu`, `%jd`, `%td`, `%lc`, `%ls`, `%e`, `%g`, `%a`, `%b`, and `%n` do not convert. No configuration converts `%lc` and `%ls` the way C11 requires ([2.3](#23-lc-and-ls-are-not-converted-to-multibyte)). Apart from that, a build has every C11 feature only when every row except the two C23 rows is enabled. It has every C23 feature only when every row is enabled. See the README's [Configuration](README.md#configuration) section for the rules on defining the options.
 
 When a conversion specification uses a feature that is compiled out:
 
@@ -111,11 +112,15 @@ Issue #299 asks whether `%f` rounds exactly once the intermediate has N bits, th
 
 **Rounding direction**: nanoprintf always rounds to nearest with ties to even and ignores `fesetround`. Under `FE_UPWARD`, `FE_DOWNWARD`, or `FE_TOWARDZERO`, the result is not the one 3.12 describes. A narrow intermediate can also see a tie that is not there. That is the cause of the `0.05` row above.
 
-### 2.3 `%lc` and `%ls` are not supported
+### 2.3 `%lc` and `%ls` are not converted to multibyte
 
 **Standard**: p7 and p8 say `%lc` converts a `wint_t` to a multibyte character as if by `wcrtomb`, and `%ls` converts a `wchar_t` string the same way.
 
-**nanoprintf**: has no `wcrtomb`, so `%lc` and `%ls` do not parse. They print verbatim and do not consume their argument, the same as any other unsupported conversion (see [1](#1-configuration)). `%lC` and `%lS` behave the same way. Because nothing is converted, no encoding error can occur, which is why nanoprintf never returns a negative value.
+**nanoprintf**: has no `wcrtomb`. By default `%lc` and `%ls` do not parse. They print verbatim and do not consume their argument, the same as any other unsupported conversion (see [1](#1-configuration)). `%lC` and `%lS` behave the same way.
+
+With `NANOPRINTF_USE_WIDE_FORMAT_SPECIFIERS`, they parse and pass each wide character to the output function unconverted, as an `int`. `%lc` reads a `wint_t` and `%ls` a `wchar_t` string. Field width and precision count `wchar_t` elements rather than bytes, and `npf_snprintf` keeps the low 8 bits of each element. `%lc` of `0` emits a 0, like `%c`; p8 defines it as `%ls` of a two-element array, which prints nothing. The option also makes `%C` and `%S` mean `%lc` and `%ls`, which C leaves undefined (p9) and open to extensions (7.31.11), and which XSI defines that way, and it adds `npf_wsnprintf` and `npf_vwsnprintf`, which write `wchar_t` buffers. Narrow bytes reach the output function as 0-255 in this mode, so a wide sink sees one value space. The option is for targets whose text is UTF-16, such as UEFI and Windows, where the output wants the wide characters themselves. See the README's [Wide Characters](README.md#wide-characters) section.
+
+In neither mode is anything converted, so no encoding error can occur, which is why nanoprintf never returns a negative value.
 
 ### 2.4 `long double` is converted to `double`
 
@@ -202,7 +207,7 @@ The Standard places no requirement on these calls. The list records what nanopri
 | `a`, `e`, `g` are parsed and treated as `f` | No longer true. Each is a real conversion behind its own option. Compiled out, it prints verbatim | [1](#1-configuration) |
 | `aA eE gG H D DD wN wfN` are unsupported | Only `H`, `D`, and `DD` remain unsupported. They apply to the decimal floating types, which C23 makes a conditional feature (6.2.5p13) | [1](#1-configuration) |
 | Which options enable which features | Documented | [1](#1-configuration) |
-| No `l` for `%c` and `%s` | Still unsupported. `%lc` and `%ls` used to print the argument's bytes as narrow text, and now print verbatim | [2.3](#23-lc-and-ls-are-not-supported) |
+| No `l` for `%c` and `%s` | Still not converted. `%lc` and `%ls` used to print the argument's bytes as narrow text. Now they print verbatim, or with `NANOPRINTF_USE_WIDE_FORMAT_SPECIFIERS` pass each wide character through unchanged | [2.3](#23-lc-and-ls-are-not-converted-to-multibyte) |
 | Rounding is imperfect | Still true. Ties now go to even | [2.2](#22-decimal-conversions-are-not-correctly-rounded) |
 | Output that does not fit the buffer prints `err` | Still true. The exact conditions are listed | [2.1](#21-floating-point-output-is-limited-by-the-conversion-buffer) |
 | Infinity prints as `inf` | Implementation-defined, conforms | [3](#3-implementation-defined-choices) |

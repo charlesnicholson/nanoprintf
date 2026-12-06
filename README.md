@@ -7,7 +7,7 @@
 [![](https://img.shields.io/badge/license-public_domain-brightgreen.svg)](https://github.com/charlesnicholson/nanoprintf/blob/master/LICENSE)
 [![](https://img.shields.io/badge/license-0BSD-brightgreen)](https://github.com/charlesnicholson/nanoprintf/blob/master/LICENSE)
 
-nanoprintf is an unencumbered implementation of snprintf and vsnprintf for embedded systems that, when fully enabled, aim for C11 standard compliance. The primary exception is locale conversions that require `wcrtomb` to exist. C23 binary integer output is optionally supported as per [N2630](http://www.open-std.org/jtc1/sc22/wg14/www/docs/n2630.pdf). Safety extensions for snprintf and vsnprintf can be optionally configured to return trimmed or fully-empty strings on buffer overflow events.
+nanoprintf is an unencumbered implementation of snprintf and vsnprintf for embedded systems that, when fully enabled, aim for C11 standard compliance. The primary exception is locale conversions that require `wcrtomb` to exist; `%lc` and `%ls` can optionally pass wide characters through unconverted, for UTF-16 targets such as UEFI. C23 binary integer output is optionally supported as per [N2630](http://www.open-std.org/jtc1/sc22/wg14/www/docs/n2630.pdf). Safety extensions for snprintf and vsnprintf can be optionally configured to return trimmed or fully-empty strings on buffer overflow events.
 
 Additionally, nanoprintf can be used to parse printf-style format strings to extract the various parameters and conversion specifiers, without doing any actual text formatting.
 
@@ -102,6 +102,8 @@ nanoprintf has 4 main functions:
 * `npf_pprintf`: Use like [printf](https://en.cppreference.com/w/c/io/fprintf) with a per-character write callback (semihosting, UART, etc).
 * `npf_vpprintf`: Use like `npf_pprintf` but takes a `va_list`.
 
+With `NANOPRINTF_USE_WIDE_FORMAT_SPECIFIERS`, `npf_wsnprintf` and `npf_vwsnprintf` format into a `wchar_t` buffer; see [Wide Characters](#wide-characters).
+
 The `pprintf` variations take a callback that receives the character to print and a user-provided context pointer.
 
 Pass `NULL` or `nullptr` to `npf_[v]snprintf` to write nothing, and only return the length of the formatted string.
@@ -112,7 +114,7 @@ nanoprintf does *not* provide `printf` or `putchar` itself; those are seen as sy
 
 The nanoprintf functions all return the same value: the number of characters that were either sent to the callback (for npf_pprintf) or the number of characters that would have been written to the buffer provided sufficient space. The null-terminator 0 byte is not part of the count.
 
-The C Standard allows for the printf functions to return negative values in case string or character encodings can not be performed, or if the output stream encounters EOF. Since nanoprintf is oblivious to OS resources like files, and does not support the `l` length modifier for `wchar_t` support, any runtime errors are either internal bugs (please report!) or incorrect usage. Because of this, nanoprintf only returns non-negative values representing how many bytes the formatted string contains (again, minus the null-terminator byte).
+The C Standard allows for the printf functions to return negative values in case string or character encodings can not be performed, or if the output stream encounters EOF. Since nanoprintf is oblivious to OS resources like files, and never converts wide characters to multibyte, any runtime errors are either internal bugs (please report!) or incorrect usage. Because of this, nanoprintf only returns non-negative values representing how many characters the formatted string contains (again, minus the null-terminator byte).
 
 ## Configuration
 
@@ -128,6 +130,7 @@ nanoprintf has the following static configuration flags.
 * `NANOPRINTF_USE_SMALL_FORMAT_SPECIFIERS`: Set to `0` or `1`. Enables small modifiers.
 * `NANOPRINTF_USE_LARGE_FORMAT_SPECIFIERS`: Set to `0` or `1`. Enables oversized modifiers.
 * `NANOPRINTF_USE_FIXED_WIDTH_FORMAT_SPECIFIERS`: Optional, defaults to `0`. Enables the C23 fixed-width modifiers `wN` and `wfN`. Requires `NANOPRINTF_USE_SMALL_FORMAT_SPECIFIERS=1`, and `w64`/`wf64` additionally require `NANOPRINTF_USE_LARGE_FORMAT_SPECIFIERS=1` on targets where the 64-bit stdint types are `long long`.
+* `NANOPRINTF_USE_WIDE_FORMAT_SPECIFIERS`: Optional, defaults to `0`. Enables `%lc`, `%ls`, `%C`, and `%S`, which pass each wide character to the output unchanged instead of converting it as if by `wcrtomb`, and `npf_wsnprintf`/`npf_vwsnprintf`. See [Wide Characters](#wide-characters).
 * `NANOPRINTF_USE_BINARY_FORMAT_SPECIFIERS`: Set to `0` or `1`. Enables binary specifiers.
 * `NANOPRINTF_USE_WRITEBACK_FORMAT_SPECIFIERS`: Set to `0` or `1`. Enables `%n` for write-back.
 * `NANOPRINTF_USE_ALT_FORM_FLAG`: Set to `0` or `1`. Enables the `#` modifier for alternate print forms.
@@ -204,7 +207,7 @@ Like `printf`, `nanoprintf` expects a conversion specification string of the fol
 	None or more of the following:
 	* `h`: Use `short` for integral and write-back vararg width. Requires small modifiers enabled.
 	* `L`: Use `long double` for float vararg width (note: it will then be casted down to `double`)
-	* `l`: Use `long`, `double`, or wide vararg width.
+	* `l`: Use `long`, `double`, or wide vararg width. Wide requires `NANOPRINTF_USE_WIDE_FORMAT_SPECIFIERS`.
 	* `hh`: Use `char` for integral and write-back vararg width. Requires small modifiers enabled.
 	* `ll`: (large specifier) Use `long long` for integral and write-back vararg width.
 	* `j`: (large specifier) Use the `[u]intmax_t` types for integral and write-back vararg width.
@@ -336,9 +339,52 @@ int my_printf_(char *buf, size_t sz, const char *fmt, ...) {
 
 See the [wrap_npf_float](https://github.com/charlesnicholson/nanoprintf/blob/master/examples/wrap_npf_float) example for a complete working project.
 
+## Wide Characters
+
+`NANOPRINTF_USE_WIDE_FORMAT_SPECIFIERS=1` is for targets whose text is already wide, such as UEFI and Windows. `%lc` (a `wint_t`) and `%ls` (a `wchar_t` string) pass each `wchar_t` to the output unchanged instead of converting it to multibyte. `%C` and `%S` mean `%lc` and `%ls`, as they do in XSI, in the MSVC CRT's `printf`, and to GCC's and Clang's `-Wformat`; `%hC` and `%hS` stay narrow, as MSVC reads them. Format strings stay narrow.
+
+* `wchar_t` must be 16 bits wide for the output to be UTF-16. MSVC and Clang's `*-windows` and `*-uefi` targets already have that; GCC and Clang ELF cross toolchains need `-fshort-wchar`, for the whole program, as EDK2 passes it. Without it, a `CHAR16 *` passed to `%ls` draws a `-Wformat` warning.
+* Field width, precision, and return values count `wchar_t` elements. A surrogate pair is two, and a precision or a full buffer can split one.
+* An `npf_pprintf` callback receives each wide element as an `int`. With the option on, narrow bytes arrive as 0-255 whatever the signedness of `char`, so narrow text reads as Latin-1, which is how UEFI defines `CHAR8`. Compilers encode narrow string literals as UTF-8, so keep narrow text ASCII.
+* `npf_wsnprintf` and `npf_vwsnprintf` work like `npf_snprintf` and `npf_vsnprintf`, but write a `wchar_t` buffer. Its size and the return value count elements, not bytes; EDK2's `UnicodeSPrint` takes bytes. A linker that drops unused sections (`-ffunction-sections -Wl,--gc-sections`) removes them from a program that does not call them.
+* `npf_snprintf` keeps the low 8 bits of each wide element. Any multiple of U+0100 becomes an embedded NUL: `strlen` stops there, but the output after it is still written and counted.
+* Porting EDK2 `Print` formats: `%s` for a `CHAR16` string becomes `%ls`, `%a` for an ASCII string becomes `%s`, and `%c` for a `CHAR16` becomes `%lc`. `-Wformat` catches a `CHAR16 *` passed to `%s`, but not a `CHAR16` passed to `%c`, which prints only its low byte.
+* In C++, `char16_t` is a distinct type from `wchar_t`, so `u""` strings need a cast.
+
+The UEFI console needs CRLF line endings and is slow one character at a time, so a console `printf` batches:
+
+```c
+typedef struct { EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *out; UINTN n; CHAR16 buf[64]; } conout_ctx;
+
+static void conout_flush(conout_ctx *c) {
+  c->buf[c->n] = 0;
+  c->out->OutputString(c->out, c->buf);
+  c->n = 0;
+}
+
+static void conout_putc(int ch, void *ctx) {
+  conout_ctx *c = (conout_ctx *)ctx;
+  if (ch == '\n') { c->buf[c->n++] = L'\r'; } // UEFI's LF does not return the cursor
+  c->buf[c->n++] = (CHAR16)ch;
+  if (c->n >= 62) { conout_flush(c); }       // room for "\r\n" and the terminator
+}
+
+int uefi_printf(char const *fmt, ...) {
+  conout_ctx c = { gST->ConOut, 0 };
+  va_list ap;
+  va_start(ap, fmt);
+  int const n = npf_vpprintf(conout_putc, &c, fmt, ap);
+  va_end(ap);
+  if (c.n) { conout_flush(&c); }
+  return n;
+}
+```
+
 ## Limitations
 
-No wide-character support exists: the `%lc` and `%ls` fields require that the arg be converted to a char array as if by a call to [wcrtomb](http://man7.org/linux/man-pages/man3/wcrtomb.3.html). When locale and character set conversions get involved, it's hard to keep the name "nano". Accordingly, `%lc` and `%ls` are unsupported: like any other unsupported conversion, they print verbatim and do not consume their argument. Earlier versions printed the argument's bytes as narrow characters instead, which only looked right for ASCII.
+The `%lc` and `%ls` fields require that the arg be converted to a char array as if by a call to [wcrtomb](http://man7.org/linux/man-pages/man3/wcrtomb.3.html). When locale and character set conversions get involved, it's hard to keep the name "nano", so nanoprintf never performs that conversion. By default `%lc` and `%ls` are unsupported: like any other unsupported conversion, they print verbatim and do not consume their argument. Earlier versions printed the argument's bytes as narrow characters instead, which only looked right for ASCII.
+
+`NANOPRINTF_USE_WIDE_FORMAT_SPECIFIERS=1` makes them pass wide characters through unconverted instead, for UTF-16 targets such as UEFI and Windows; see [Wide Characters](#wide-characters).
 
 All C float conversions are supported: `%f`/`%F`, `%e`/`%E`, `%g`/`%G`, and `%a`/`%A`. Only `%f`/`%F` is on by default when floats are enabled; the rest are opt-in per specifier. See [Accuracy](#accuracy) for how many significant digits to expect.
 

@@ -1,6 +1,7 @@
 #include "unit_nanoprintf.h"
 
 #include <climits>
+#include <cstdint>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -291,3 +292,194 @@ TEST_CASE("npf_vpprintf") {
     REQUIRE(r.String() == std::string{"02"});
   }
 }
+
+#if NANOPRINTF_USE_WIDE_FORMAT_SPECIFIERS == 1
+struct WideRecorder {
+  static void PutC(int c, void *ctx) {
+    static_cast<WideRecorder*>(ctx)->calls.push_back(c);
+  }
+
+  std::vector<int> calls;
+};
+
+TEST_CASE("npf_vpprintf wide") {
+  WideRecorder r;
+  using V = std::vector<int>;
+
+  SUBCASE("lc passes the value through") {
+    REQUIRE(npf_pprintf(r.PutC, &r, "%lc", L'A') == 1);
+    REQUIRE(r.calls == V{'A'});
+  }
+
+  SUBCASE("lc above 0xFF") {
+    REQUIRE(npf_pprintf(r.PutC, &r, "%lc", L'\x2192') == 1);
+    REQUIRE(r.calls == V{0x2192});
+  }
+
+  SUBCASE("lc of zero emits a zero, like c") {
+    REQUIRE(npf_pprintf(r.PutC, &r, "%lc", L'\0') == 1);
+    REQUIRE(r.calls == V{0});
+  }
+
+  SUBCASE("ls passes each element through") {
+    static wchar_t const s[] = {0xE9, 0x2192, 0xD83D, 0xDE00, 0};
+    REQUIRE(npf_pprintf(r.PutC, &r, "%ls", s) == 4);
+    REQUIRE(r.calls == V{0xE9, 0x2192, 0xD83D, 0xDE00});
+  }
+
+  SUBCASE("ls neither joins nor splits surrogate pairs") {
+#if WCHAR_MAX > 0xFFFF
+    REQUIRE(npf_pprintf(r.PutC, &r, "%ls", L"\U0001F600") == 1);
+    REQUIRE(r.calls == V{0x1F600});
+#else
+    REQUIRE(npf_pprintf(r.PutC, &r, "%ls", L"\U0001F600") == 2);
+    REQUIRE(r.calls == V{0xD83D, 0xDE00});
+#endif
+  }
+
+  SUBCASE("ls empty") {
+    REQUIRE(npf_pprintf(r.PutC, &r, "%ls", L"") == 0);
+    REQUIRE(r.calls.empty());
+  }
+
+  SUBCASE("ls null pointer prints nothing") {
+    REQUIRE(npf_pprintf(r.PutC, &r, "%ls", static_cast<wchar_t const *>(nullptr)) == 0);
+    REQUIRE(r.calls.empty());
+  }
+
+  SUBCASE("ls precision counts elements") {
+    REQUIRE(npf_pprintf(r.PutC, &r, "%.2ls", L"\x2190\x2191\x2192") == 2);
+    REQUIRE(r.calls == V{0x2190, 0x2191});
+  }
+
+  SUBCASE("ls field width counts elements") {
+    REQUIRE(npf_pprintf(r.PutC, &r, "%4ls", L"\x2192") == 4);
+    REQUIRE(r.calls == V{' ', ' ', ' ', 0x2192});
+  }
+
+  SUBCASE("ls left justified") {
+    REQUIRE(npf_pprintf(r.PutC, &r, "%-3ls|", L"ab") == 4);
+    REQUIRE(r.calls == V{'a', 'b', ' ', '|'});
+  }
+
+  SUBCASE("lc field width") {
+    REQUIRE(npf_pprintf(r.PutC, &r, "%3lc", L'\x2192') == 3);
+    REQUIRE(r.calls == V{' ', ' ', 0x2192});
+  }
+
+  SUBCASE("mixes with narrow conversions") {
+    REQUIRE(npf_pprintf(r.PutC, &r, "%ls %s %d", L"ab", "cd", 7) == 7);
+    REQUIRE(r.calls == V{'a', 'b', ' ', 'c', 'd', ' ', '7'});
+  }
+
+  SUBCASE("npf_snprintf narrows each element to char") {
+    char buf[8];
+    REQUIRE(npf_snprintf(buf, sizeof(buf), "%ls", L"ab\xE9") == 3);
+    REQUIRE(std::string(buf) == std::string("ab\xE9"));
+  }
+
+  SUBCASE("npf_snprintf: U+0100 is an embedded NUL, and the rest still counts") {
+    char buf[8];
+    REQUIRE(npf_snprintf(buf, sizeof(buf), "%ls", L"a\x0100" L"b\x0141") == 4);
+    REQUIRE(std::memcmp(buf, "a\0bA", 5) == 0);
+  }
+
+  SUBCASE("ls precision reads no further than it prints") {
+    static wchar_t const s[2] = {0x2190, 0x2191};  // unterminated
+    REQUIRE(npf_pprintf(r.PutC, &r, "%.2ls", s) == 2);
+    REQUIRE(r.calls == V{0x2190, 0x2191});
+  }
+
+  SUBCASE("ls star width and precision") {
+    REQUIRE(npf_pprintf(r.PutC, &r, "%*.*ls|", -3, 1, L"\x2190\x2191") == 4);
+    REQUIRE(r.calls == V{0x2190, ' ', ' ', '|'});
+  }
+
+  SUBCASE("n after ls counts elements") {
+    int n = -1;
+    REQUIRE(npf_pprintf(r.PutC, &r, "%ls%n", L"\x2190\x2191", &n) == 2);
+    REQUIRE(n == 2);
+  }
+
+  SUBCASE("lc does not leak into a following c") {
+    REQUIRE(npf_pprintf(r.PutC, &r, "%lc%c%%", L'\x2192', 'x') == 3);
+    REQUIRE(r.calls == V{0x2192, 'x', '%'});
+  }
+
+  SUBCASE("narrow bytes reach the callback as 0-255, whatever char's signedness") {
+    REQUIRE(npf_pprintf(r.PutC, &r, "\xE9%s%c%ls", "\xE9", '\xE9', L"\xE9") == 4);
+    REQUIRE(r.calls == V{0xE9, 0xE9, 0xE9, 0xE9});
+  }
+
+  SUBCASE("narrow bytes padded and truncated") {
+    REQUIRE(npf_pprintf(r.PutC, &r, "%3c|%.1s", '\xFF', "\x80\x81") == 5);
+    REQUIRE(r.calls == V{' ', ' ', 0xFF, '|', 0x80});
+  }
+
+  SUBCASE("S and C are ls and lc, as XSI, MSVC printf, and -Wformat read them") {
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wformat-non-iso"
+#endif
+    REQUIRE(npf_pprintf(r.PutC, &r, "%S|%C|%-3S|%.1S", L"\x2192", L'\x2190', L"a", L"xy") == 9);
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
+    REQUIRE(r.calls == V{0x2192, '|', 0x2190, '|', 'a', ' ', ' ', '|', 'x'});
+  }
+
+#if (NANOPRINTF_USE_FIXED_WIDTH_FORMAT_SPECIFIERS == 1) && (NPF_W_BITS_MAX == 64)
+  SUBCASE("wN does not make c and s wide, even where it resolves to l") {
+    REQUIRE(npf_pprintf(r.PutC, &r, "%w64s%w64c", "ab", 'c') == 3);
+    REQUIRE(r.calls == V{'a', 'b', 'c'});
+  }
+#endif
+}
+
+// Elements up to the terminator, without wcslen: the 16-bit wchar_t unit build
+// (-fshort-wchar) does not match the host C library's wchar_t.
+static std::vector<int> Elems(wchar_t const *s) {
+  std::vector<int> v;
+  while (*s) { v.push_back(static_cast<int>(*s++)); }
+  return v;
+}
+
+TEST_CASE("npf_wsnprintf") {
+  using V = std::vector<int>;
+  wchar_t buf[8];
+  for (wchar_t &c : buf) { c = L'$'; }
+
+  SUBCASE("writes wide elements and terminates") {
+    REQUIRE(npf_wsnprintf(buf, 8, "%s=%ls %d", "a", L"\x2192", 7) == 5);
+    REQUIRE(Elems(buf) == V{'a', '=', 0x2192, ' ', '7'});
+  }
+
+  SUBCASE("narrow bytes above 0x7F widen without sign extension") {
+    REQUIRE(npf_wsnprintf(buf, 8, "\xE9%c", '\xFF') == 2);
+    REQUIRE(buf[0] == 0xE9);
+    REQUIRE(buf[1] == 0xFF);
+    REQUIRE(buf[2] == 0);
+  }
+
+  SUBCASE("truncates to bufsz - 1 elements, returns the full length") {
+    REQUIRE(npf_wsnprintf(buf, 4, "%ls", L"abcdef") == 6);
+    REQUIRE(Elems(buf) == V{'a', 'b', 'c'});
+    REQUIRE(buf[4] == L'$');
+  }
+
+  SUBCASE("bufsz 1 holds only the terminator") {
+    REQUIRE(npf_wsnprintf(buf, 1, "abc") == 3);
+    REQUIRE(buf[0] == 0);
+    REQUIRE(buf[1] == L'$');
+  }
+
+  SUBCASE("bufsz 0 writes nothing") {
+    REQUIRE(npf_wsnprintf(buf, 0, "abc") == 3);
+    REQUIRE(buf[0] == L'$');
+  }
+
+  SUBCASE("null buffer counts") {
+    REQUIRE(npf_wsnprintf(nullptr, 0, "%ls%d", L"ab", 10) == 4);
+  }
+}
+#endif

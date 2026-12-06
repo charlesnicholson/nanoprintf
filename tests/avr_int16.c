@@ -94,6 +94,16 @@ int main(void) {
   chk("w_4095", npf_snprintf(buf, sizeof buf, "%4095d", 7), 4095);
   chk("p_4095", npf_snprintf(buf, sizeof buf, "%.4095d", 7), 4095);
 
+  /* Wide conversions, where wchar_t is a 16-bit signed int. 'w32' resolves to 'l'
+     here, and must not make "%s" wide. */
+  npf_snprintf(buf, sizeof buf, "%3ls|%.1ls|%lc|%w32s", L"ab", L"xyz", L'q', "n");
+  chks("wide", " ab|x|q|n");
+  {
+    wchar_t wb[4];
+    chk("wide_ws_len", npf_wsnprintf(wb, 4, "%ls%c", L"\x2192", 'z'), 2);
+    chk("wide_ws", (wb[0] == 0x2192) && (wb[1] == 'z') && (wb[2] == 0), 1);
+  }
+
   us(fail ? "RESULT FAIL " : "RESULT PASS ");
   ud(pass); us("/"); ud(pass + fail); us("\r\nDONE\r\n");
   for (;;) {}

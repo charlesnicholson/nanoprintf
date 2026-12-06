@@ -38,6 +38,8 @@ typedef struct { float val; } npf_float_t;
 #define npf_pprintf_   npf_pprintf_sp_
 #define npf_vsnprintf  npf_vsnprintf_sp
 #define npf_vpprintf   npf_vpprintf_sp
+#define npf_wsnprintf_ npf_wsnprintf_sp_
+#define npf_vwsnprintf npf_vwsnprintf_sp
 #else
 #define NPF_PRINTF_SP_ATTR NPF_PRINTF_ATTR(3, 4)
 #define NPF_MAP_ARGS(...) __VA_ARGS__
@@ -70,8 +72,8 @@ NPF_VISIBILITY int npf_pprintf_(npf_putc pc,
 
 // The npf_ functions all return the number of bytes required to express the
 // fully-formatted string, not including the null terminator character.
-// The npf_ functions do not return negative values, since the lack of 'l' length
-// modifier support makes encoding errors impossible.
+// The npf_ functions do not return negative values: they never convert wide
+// characters to multibyte, so encoding errors are impossible.
 
 #define npf_snprintf(buf, sz, ...) npf_snprintf_((buf), (sz), NPF_MAP_ARGS(__VA_ARGS__))
 #define npf_pprintf(pc, ctx, ...) npf_pprintf_((pc), (ctx), NPF_MAP_ARGS(__VA_ARGS__))
@@ -85,6 +87,30 @@ NPF_VISIBILITY int npf_vpprintf(npf_putc pc,
                                 void * NPF_RESTRICT pc_ctx,
                                 char const * NPF_RESTRICT format,
                                 va_list vlist) NPF_PRINTF_ATTR(3, 0);
+
+#if defined(NANOPRINTF_USE_WIDE_FORMAT_SPECIFIERS) && \
+    (NANOPRINTF_USE_WIDE_FORMAT_SPECIFIERS == 1)
+// wchar_t is a keyword in C++, and clang's -Wc++-keyword flags the name in C.
+#if defined(__cplusplus) || !defined(__WCHAR_TYPE__)
+  typedef wchar_t npf_wchar_t;
+#else
+  typedef __WCHAR_TYPE__ npf_wchar_t;
+#endif
+
+// npf_snprintf into a wchar_t buffer, such as a UEFI CHAR16 one. The format string
+// stays narrow; bufsz and the return value count wchar_t elements, not bytes.
+NPF_VISIBILITY int npf_wsnprintf_(npf_wchar_t * NPF_RESTRICT buffer,
+                                  size_t bufsz,
+                                  char const * NPF_RESTRICT format, ...)
+                                  NPF_PRINTF_SP_ATTR;
+
+#define npf_wsnprintf(buf, sz, ...) npf_wsnprintf_((buf), (sz), NPF_MAP_ARGS(__VA_ARGS__))
+
+NPF_VISIBILITY int npf_vwsnprintf(npf_wchar_t * NPF_RESTRICT buffer,
+                                  size_t bufsz,
+                                  char const * NPF_RESTRICT format,
+                                  va_list vlist) NPF_PRINTF_ATTR(3, 0);
+#endif
 
 #ifdef __cplusplus
 }
@@ -142,6 +168,12 @@ NPF_VISIBILITY int npf_vpprintf(npf_putc pc,
 #endif
 #ifndef NANOPRINTF_USE_FIXED_WIDTH_FORMAT_SPECIFIERS
   #define NANOPRINTF_USE_FIXED_WIDTH_FORMAT_SPECIFIERS 0
+#endif
+// "%lc" and "%ls" pass each wchar_t to the output function unchanged instead of
+// converting it to multibyte as if by wcrtomb. For targets whose text is UTF-16,
+// such as UEFI and Windows.
+#ifndef NANOPRINTF_USE_WIDE_FORMAT_SPECIFIERS
+  #define NANOPRINTF_USE_WIDE_FORMAT_SPECIFIERS 0
 #endif
 
 // 'e' and 'g' share a conversion function; 'g' selects between 'e' and 'f' output.
@@ -685,6 +717,14 @@ static char const *npf_parse_format_spec_end(char const *format,
       if (*cur != d2) { return NULL; }
       ++cur;
     }
+#if NANOPRINTF_USE_WIDE_FORMAT_SPECIFIERS == 1
+    // Where a 'wN' resolves to 'l' it must not make "c" and "s" wide; C23 leaves
+    // the combination undefined, and nanoprintf ignores it like any other.
+    if ((out_spec->length_modifier == NPF_FMT_SPEC_LEN_MOD_LONG) &&
+        ((*cur | 0x30) == 's')) {
+      out_spec->length_modifier = NPF_FMT_SPEC_LEN_MOD_NONE;
+    }
+#endif
   } else
 #endif
   switch (*cur++) { // Length modifier
@@ -698,11 +738,13 @@ static char const *npf_parse_format_spec_end(char const *format,
       break;
 #endif
     case 'l':
+#if NANOPRINTF_USE_WIDE_FORMAT_SPECIFIERS != 1
       /* 'l' makes 'c' and 's' wide, and converting those needs wcrtomb. Printing
          the argument's bytes as narrow characters would look right and not be,
          so "%lc" and "%ls" fail to parse like any other unsupported conversion.
          OR-ing in 0x30 maps exactly 'c', 's', 'C', and 'S' to 's'. */
       if ((*cur | 0x30) == 's') { return NULL; }
+#endif
       out_spec->length_modifier = NPF_FMT_SPEC_LEN_MOD_LONG;
 #if NANOPRINTF_USE_LARGE_FORMAT_SPECIFIERS == 1
       if (*cur == 'l') {
@@ -719,7 +761,15 @@ static char const *npf_parse_format_spec_end(char const *format,
     case 'z': out_spec->length_modifier = NPF_FMT_SPEC_LEN_MOD_LARGE_SIZET; break;
     case 't': out_spec->length_modifier = NPF_FMT_SPEC_LEN_MOD_LARGE_PTRDIFFT; break;
 #endif
-    default: --cur; break;
+    default:
+      --cur;
+#if NANOPRINTF_USE_WIDE_FORMAT_SPECIFIERS == 1
+      /* XSI, the MSVC CRT's printf, and GCC's and Clang's -Wformat all read "%S"
+         and "%C" as "%ls" and "%lc". Clearing bit 4 maps exactly 'S' and 'C' to
+         'C'; with 'h' they stay narrow, as MSVC reads "%hS". */
+      if ((*cur & 0xEF) == 'C') { out_spec->length_modifier = NPF_FMT_SPEC_LEN_MOD_LONG; }
+#endif
+      break;
   }
 
   // Conversion specifier. Look up the conv_spec from a 24-byte table indexed by
@@ -1661,6 +1711,24 @@ static void npf_bufputc(int c, void *ctx) {
 #define NPF_PUTC(VAL) do { pc((int)(VAL), pc_ctx); ++npf_n; } while (0)
 #define NPF_PUT(VAL) do { pc((int)(VAL), pc_ctx); } while (0)
 
+#if NANOPRINTF_USE_WIDE_FORMAT_SPECIFIERS == 1
+#if defined(WINT_MAX) && (WINT_MAX > UINT_MAX)
+  #error "%lc reads its wint_t as a promoted int, so wint_t must not be wider than int."
+#endif
+// "%lc" and "%ls" keep their wchar_t payload in cbuf; NPF_UNIT reads an element
+// of whichever width the conversion has.
+#define NPF_WIDE (fs.length_modifier == NPF_FMT_SPEC_LEN_MOD_LONG)
+#define NPF_UNIT(I) \
+  (NPF_WIDE ? (int)((npf_wchar_t const *)(void const *)cbuf)[I] : NPF_BYTE(cbuf[I]))
+// Narrow bytes reach the output function as 0-255 whatever char's signedness, so
+// a wide sink sees one value space. Free: ARM's ldrb and x86's movzx are no
+// bigger than their sign-extending forms.
+#define NPF_BYTE(C) ((unsigned char)(C))
+#else
+#define NPF_UNIT(I) cbuf[I]
+#define NPF_BYTE(C) (C)
+#endif
+
 #define NPF_EXTRACT(DST, MOD, CAST_TO, EXTRACT_AS) \
   case NPF_FMT_SPEC_LEN_MOD_##MOD: DST = (CAST_TO)va_arg(args, EXTRACT_AS); break
 
@@ -1712,7 +1780,7 @@ int npf_vpprintf(npf_putc pc, void *pc_ctx, char const *format, va_list args) {
   while (*cur) {
     char const *const fs_end =
       (*cur != '%') ? 0 : npf_parse_format_spec_end(cur, &fs);
-    if (!fs_end) { NPF_PUTC(*cur++); continue; }
+    if (!fs_end) { NPF_PUTC(NPF_BYTE(*cur++)); continue; }
     cur = fs_end;
 
     // Extract star-args immediately
@@ -1767,7 +1835,13 @@ int npf_vpprintf(npf_putc pc, void *pc_ctx, char const *format, va_list args) {
         (fs.conv_spec <= NPF_FMT_SPEC_CONV_UNSIGNED_INT)) { fs.leading_zero_pad = 0; }
 #endif
 
-    union { char cbuf_mem[NPF_CBUF]; npf_uint_t binval; } u;
+    union {
+      char cbuf_mem[NPF_CBUF];
+      npf_uint_t binval;
+#if NANOPRINTF_USE_WIDE_FORMAT_SPECIFIERS == 1
+      npf_wchar_t wch; // "%c", "%lc", and "%%"
+#endif
+    } u;
     char *cbuf = u.cbuf_mem, sign_c = 0;
     int cbuf_len = 0;
     char need_0x = 0;
@@ -1970,6 +2044,16 @@ int npf_vpprintf(npf_putc pc, void *pc_ctx, char const *format, va_list args) {
 #endif
       }
     } else if (fs.conv_spec == NPF_FMT_SPEC_CONV_STRING) {
+#if NANOPRINTF_USE_WIDE_FORMAT_SPECIFIERS == 1
+      // cbuf_len counts wchar_t elements for "%ls", and precision caps that count.
+      cbuf = NPF_WIDE ? (char *)(void *)va_arg(args, npf_wchar_t *) : va_arg(args, char *);
+#if NANOPRINTF_USE_PRECISION_FORMAT_SPECIFIERS == 1
+      for (; ((fs.prec_opt == NPF_FMT_SPEC_OPT_NONE) || (cbuf_len < fs.prec)) && cbuf &&
+             NPF_UNIT(cbuf_len); ++cbuf_len);
+#else
+      for (; cbuf && NPF_UNIT(cbuf_len); ++cbuf_len);
+#endif
+#else
       cbuf = va_arg(args, char *);
 #if NANOPRINTF_USE_PRECISION_FORMAT_SPECIFIERS == 1
       for (char const *s = cbuf;
@@ -1978,9 +2062,21 @@ int npf_vpprintf(npf_putc pc, void *pc_ctx, char const *format, va_list args) {
 #else
       for (char const *s = cbuf; cbuf && *s; ++s, ++cbuf_len); // strlen
 #endif
+#endif
     } else {
-      // PERCENT or CHAR: produce a 1-char buffer.
+      // PERCENT or CHAR: produce a 1-element buffer.
+#if NANOPRINTF_USE_WIDE_FORMAT_SPECIFIERS == 1
+      // Stored whole for "%lc" (wint_t promotes to int), so the forward loop
+      // below reads one element of either width.
+      int const c = (fs.conv_spec == NPF_FMT_SPEC_CONV_CHAR) ? va_arg(args, int) : '%';
+      u.wch = (npf_wchar_t)c;
+      cbuf = (char *)(void *)&u.wch;
+      // A narrow read sees the first byte, which already is (char)c where a
+      // wchar_t's low byte comes first; GCC and Clang fold the test away there.
+      if (!NPF_WIDE && (*cbuf != (char)c)) { *cbuf = (char)c; }
+#else
       *cbuf = (fs.conv_spec == NPF_FMT_SPEC_CONV_CHAR) ? (char)va_arg(args, int) : '%';
+#endif
       cbuf_len = 1;
     }
 
@@ -2044,8 +2140,13 @@ int npf_vpprintf(npf_putc pc, void *pc_ctx, char const *format, va_list args) {
 
     // Write the converted payload. The STRING parse loop guarantees cbuf_len == 0
     // when cbuf is NULL, so the output loop can elide the `cbuf &&` check.
+#if NANOPRINTF_USE_WIDE_FORMAT_SPECIFIERS == 1
+    // PERCENT and CHAR hold one element, so the forward loop serves them too.
+    if (fs.conv_spec <= NPF_FMT_SPEC_CONV_STRING) {
+#else
     if (fs.conv_spec == NPF_FMT_SPEC_CONV_STRING) {
-      for (int i = 0; i < cbuf_len; ++i) { NPF_PUT(cbuf[i]); }
+#endif
+      for (int i = 0; i < cbuf_len; ++i) { NPF_PUT(NPF_UNIT(i)); }
     } else {
 #if NANOPRINTF_USE_BINARY_FORMAT_SPECIFIERS == 1
       if (fs.conv_spec == NPF_FMT_SPEC_CONV_BINARY) {
@@ -2070,6 +2171,9 @@ int npf_vpprintf(npf_putc pc, void *pc_ctx, char const *format, va_list args) {
 
 #undef NPF_PUTC
 #undef NPF_PUT
+#undef NPF_WIDE
+#undef NPF_UNIT
+#undef NPF_BYTE
 #undef NPF_EXTRACT
 #undef NPF_LONG_IS_INT
 #undef NPF_BIN_SHR
@@ -2100,6 +2204,47 @@ int npf_vsnprintf(char * NPF_RESTRICT buffer,
 
   return n;
 }
+
+#if NANOPRINTF_USE_WIDE_FORMAT_SPECIFIERS == 1
+typedef struct npf_wbufputc_ctx {
+  npf_wchar_t *dst;
+  size_t len;
+} npf_wbufputc_ctx_t;
+
+static void npf_wbufputc(int c, void *ctx) {
+  npf_wbufputc_ctx_t *bpc = (npf_wbufputc_ctx_t *)ctx;
+  if (bpc->dst && bpc->len) { --bpc->len; *bpc->dst++ = (npf_wchar_t)c; }
+}
+
+int npf_vwsnprintf(npf_wchar_t * NPF_RESTRICT buffer,
+                   size_t bufsz,
+                   char const * NPF_RESTRICT format,
+                   va_list vlist) {
+  npf_wbufputc_ctx_t bufputc_ctx = { buffer, bufsz };
+  int const n = npf_vpprintf(npf_wbufputc, &bufputc_ctx, format, vlist);
+
+  if (buffer && bufsz) {
+#ifdef NANOPRINTF_SNPRINTF_SAFE_EMPTY_STRING_ON_OVERFLOW
+    buffer[(unsigned)n >= bufsz ? 0 : (unsigned)n] = 0;
+#else
+    buffer[NPF_MIN((unsigned)n, bufsz - 1)] = 0;
+#endif
+  }
+
+  return n;
+}
+
+int npf_wsnprintf_(npf_wchar_t * NPF_RESTRICT buffer,
+                   size_t bufsz,
+                   char const * NPF_RESTRICT format,
+                   ...) {
+  va_list val;
+  va_start(val, format);
+  int const rv = npf_vwsnprintf(buffer, bufsz, format, val);
+  va_end(val);
+  return rv;
+}
+#endif
 
 int npf_pprintf_(npf_putc pc,
                      void * NPF_RESTRICT pc_ctx,
@@ -2201,6 +2346,17 @@ int npf_snprintf_(char * NPF_RESTRICT buffer,
   static inline long *npf__id_lp(long *v) { return v; }
   static inline long long *npf__id_llp(long long *v) { return v; }
   static inline signed char *npf__id_scp(signed char *v) { return v; }
+  static inline wchar_t const *npf__id_wccp(wchar_t const *v) { return v; }
+
+  // A signed wchar_t is one of the signed types above, whose pointer is already
+  // listed; _Generic rejects a second association for the same type.
+  #include <stdint.h>
+  #if WCHAR_MIN == 0
+    static inline wchar_t *npf__id_wcp(wchar_t *v) { return v; }
+    #define NPF__WRAP_WCP wchar_t *: npf__id_wcp,
+  #else
+    #define NPF__WRAP_WCP
+  #endif
 
   #define NPF__WRAP(x) _Generic((x), \
     float:              npf__wf, \
@@ -2225,6 +2381,8 @@ int npf_snprintf_(char * NPF_RESTRICT buffer,
     short *:            npf__id_sp, \
     long *:             npf__id_lp, \
     long long *:        npf__id_llp, \
+    NPF__WRAP_WCP \
+    wchar_t const *:    npf__id_wccp, \
     signed char *:      npf__id_scp)(x)
 #else
   #error Single-precision float wrapping requires C11, GCC/Clang, or C++.

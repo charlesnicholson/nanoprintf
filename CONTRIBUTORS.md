@@ -10,3 +10,4 @@
 * [Oskars Rubenis](https://github.com/Okarss)
 * [Ka Wing Li](https://github.com/kingiler)
 * [Fran Cap](https://github.com/fran-cap/)
+* [Kevin Alavik](https://github.com/kevinalavik)
