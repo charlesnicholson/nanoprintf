@@ -24,6 +24,7 @@ _FLAGS = [
     "-DNANOPRINTF_USE_FLOAT_FORMAT_SPECIFIERS=0",
     "-DNANOPRINTF_USE_ALT_FORM_FLAG=1",
     "-DNANOPRINTF_USE_FIXED_WIDTH_FORMAT_SPECIFIERS=1",
+    "-DNANOPRINTF_USE_WIDE_FORMAT_SPECIFIERS=1",
 ]
 
 # The probe passes widths no buffer could hold on purpose, which is exactly what

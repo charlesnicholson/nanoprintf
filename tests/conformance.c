@@ -2629,11 +2629,10 @@ int NPF_TEST_FUNC(void) {
     /* unknown flag (non-standard) */
     NPF_TEST("%kmarco", "%kmarco");
 
+#if NANOPRINTF_USE_WIDE_FORMAT_SPECIFIERS == 0
     /* %lc and %ls need wcrtomb, so they fail to parse and print verbatim
        rather than printing the wide argument's bytes as narrow characters.
-       They consume no argument, so the %d after each reads the only one.
-       (No wide arguments here: single-precision mode's C11 _Generic wrapper,
-       which MSVC uses, has no entry for wchar_t pointers.) */
+       They consume no argument, so the %d after each reads the only one. */
     NPF_TEST("%lc 7", "%lc %d", 7);
     NPF_TEST("%ls 7", "%ls %d", 7);
     NPF_TEST("%lC 7", "%lC %d", 7);
@@ -2641,6 +2640,32 @@ int NPF_TEST_FUNC(void) {
     NPF_TEST("[%ls] 7", "[%ls] %d", 7);
 #if NANOPRINTF_USE_FIELD_WIDTH_FORMAT_SPECIFIERS == 1
     NPF_TEST("%-5ls 7", "%-5ls %d", 7);
+#endif
+#else
+    /* %lc and %ls pass each wchar_t through unconverted, and npf_snprintf
+       narrows it to char, so these stay ASCII; unit_vpprintf.cc covers the
+       values past 0xFF. */
+    NPF_TEST("wide", "%ls", L"wide");
+    NPF_TEST("wide 7", "%ls %d", L"wide", 7);
+    NPF_TEST("[wide]", "[%ls]", L"wide");
+    NPF_TEST("", "%ls", L"");
+    NPF_TEST("wi", "%lc%lc", L'w', L'i');
+    NPF_TEST("wi%", "%S%C%%", L"w", L'i');
+    { wchar_t const *npf_wcp = L"wide"; NPF_TEST("wide", "%ls", npf_wcp); }
+#if NANOPRINTF_USE_PRECISION_FORMAT_SPECIFIERS == 1
+    NPF_TEST("wi", "%.2ls", L"wide");
+    NPF_TEST("", "%.0ls", L"wide");
+    NPF_TEST("wide", "%.9ls", L"wide");
+#endif
+#if NANOPRINTF_USE_FIELD_WIDTH_FORMAT_SPECIFIERS == 1
+    NPF_TEST("  wide", "%6ls", L"wide");
+    NPF_TEST("wide  ", "%-6ls", L"wide");
+    NPF_TEST("  A", "%3lc", L'A');
+    NPF_TEST("A  |", "%-3lc|", L'A');
+#endif
+#if NANOPRINTF_USE_LARGE_FORMAT_SPECIFIERS == 1
+    NPF_TEST("12345 wide", "%lld %ls", 12345LL, L"wide");
+#endif
 #endif
     NPF_TEST("7 lc", "%ld lc", 7L);
     NPF_TEST("c", "%c", 'c');

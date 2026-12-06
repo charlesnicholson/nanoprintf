@@ -163,7 +163,7 @@ $(BUILD)/doctest_main.o: tests/doctest_main.cc $(TEST_HDRS) $(BUILD)/config.stam
 $(BUILD)/unit/%.o: tests/%.cc $(NPF_H) $(TEST_HDRS) $(BUILD)/config.stamp
 	@mkdir -p $(BUILD)/unit
 	$(MSG) CXX $<
-	$(QUIET)$(CXX) $(CXXFLAGS) $(TEST_WARN) $(DOCTEST_INC) $(UNIT_DEFS) -DNANOPRINTF_USE_LARGE_FORMAT_SPECIFIERS=0 -c -o $@ $<
+	$(QUIET)$(CXX) $(CXXFLAGS) $(TEST_WARN) $(DOCTEST_INC) $(UNIT_DEFS) -DNANOPRINTF_USE_LARGE_FORMAT_SPECIFIERS=0 -DNANOPRINTF_USE_WIDE_FORMAT_SPECIFIERS=0 -c -o $@ $<
 
 $(BUILD)/unit_tests: $(UNIT_OBJS) $(BUILD)/doctest_main.o
 	$(MSG) LINK $@
@@ -177,7 +177,7 @@ $(BUILD)/unit_tests.timestamp: $(BUILD)/unit_tests
 $(BUILD)/unit_large/%.o: tests/%.cc $(NPF_H) $(TEST_HDRS) $(BUILD)/config.stamp
 	@mkdir -p $(BUILD)/unit_large
 	$(MSG) CXX $<
-	$(QUIET)$(CXX) $(CXXFLAGS) $(TEST_WARN) $(DOCTEST_INC) $(UNIT_DEFS) -DNANOPRINTF_USE_LARGE_FORMAT_SPECIFIERS=1 -c -o $@ $<
+	$(QUIET)$(CXX) $(CXXFLAGS) $(TEST_WARN) $(DOCTEST_INC) $(UNIT_DEFS) -DNANOPRINTF_USE_LARGE_FORMAT_SPECIFIERS=1 -DNANOPRINTF_USE_WIDE_FORMAT_SPECIFIERS=1 -c -o $@ $<
 
 $(BUILD)/unit_tests_large: $(UNIT_LARGE_OBJS) $(BUILD)/doctest_main.o
 	$(MSG) LINK $@
@@ -187,7 +187,19 @@ $(BUILD)/unit_tests_large.timestamp: $(BUILD)/unit_tests_large
 	$(MSG) RUN $<
 	$(QUIET)./$< -m && touch $@
 
-unit: $(BUILD)/unit_tests.timestamp $(BUILD)/unit_tests_large.timestamp
+# --- Unit tests: 16-bit wchar_t, the UEFI configuration (POSIX hosts only; MSVC
+# CI already has a 16-bit wchar_t) ---
+$(BUILD)/unit_short_wchar: tests/doctest_main.cc tests/unit_vpprintf.cc $(NPF_H) $(TEST_HDRS) $(BUILD)/config.stamp
+	@mkdir -p $(BUILD)
+	$(MSG) CXX $@
+	$(QUIET)$(CXX) $(CXXFLAGS) $(TEST_WARN) $(DOCTEST_INC) $(UNIT_DEFS) -fshort-wchar -DNANOPRINTF_USE_LARGE_FORMAT_SPECIFIERS=1 -DNANOPRINTF_USE_WIDE_FORMAT_SPECIFIERS=1 $(LDFLAGS) -o $@ tests/doctest_main.cc tests/unit_vpprintf.cc
+
+$(BUILD)/unit_short_wchar.timestamp: $(BUILD)/unit_short_wchar
+	$(MSG) RUN $<
+	$(QUIET)./$< -m && touch $@
+
+unit: $(BUILD)/unit_tests.timestamp $(BUILD)/unit_tests_large.timestamp \
+      $(BUILD)/unit_short_wchar.timestamp
 
 # --- Compile-only targets ---
 compile-only: $(BUILD)/npf_static $(BUILD)/npf_include_multiple \
