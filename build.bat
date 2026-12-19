@@ -7,6 +7,6 @@ REM envy. Otherwise the shim resolves (and installs, if needed) the interpreter 
 if defined NPF_DOCTEST_H (
   python build.py %*
 ) else (
-  call bin\python3.bat build.py %*
+  bin\python3.exe build.py %*
 )
 exit /b %ERRORLEVEL%

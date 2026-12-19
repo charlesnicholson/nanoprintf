@@ -2,82 +2,72 @@
 REM envy-managed bootstrap script - do not edit
 setlocal EnableDelayedExpansion
 
+REM A product shim earlier on PATH than a command this script runs starts this script again,
+REM ahead of envy; `endlocal` drops the flag before envy runs. The flag names this script:
+REM another project's launcher, started by its own product, runs. System32's own by path: a
+REM product named curl is bin\curl.exe, and an activated shell puts the bin dir first; a
+REM bare name also searches the caller's directory.
+if /i "!ENVY_LAUNCHING!"=="%~f0" (
+    echo ERROR: envy.bat started itself: a product shadows a command it runs on PATH >&2
+    exit /b 1
+)
+set "ENVY_LAUNCHING=%~f0"
+set "ENVY_CURL=%SystemRoot%\System32\curl.exe"
+set "ENVY_TAR=%SystemRoot%\System32\tar.exe"
+set "ENVY_CERTUTIL=%SystemRoot%\System32\certutil.exe"
+set "ENVY_POWERSHELL=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
+
 set "ENVY_DEFAULT_MIRROR=https://github.com/envy-package-manager/envy/releases/download"
 set "ENVY_LATEST_URL=https://github.com/envy-package-manager/envy/releases/latest"
 set "ENVY_ENV_MIRROR="
 if defined ENVY_MIRROR set "ENVY_ENV_MIRROR=%ENVY_MIRROR%"
-set "ENVY_FALLBACK_VERSION=0.4.10"
+set "ENVY_FALLBACK_VERSION=0.9.1"
 set "ENVY_MIN_DIRECTIVE_VERSION=0.2.0"
 
+REM The `@envy` keys this script reads into ENVY_D_<key>.
+set "ENVY_KEYS=version cache-local cache-mode state-dir mirror sha256sums root"
 set "ENVY_MANIFEST="
-set "ENVY_CANDIDATE="
 set "ENVY_DIR=%~dp0"
 if "!ENVY_DIR:~-1!"=="\" set "ENVY_DIR=!ENVY_DIR:~0,-1!"
+REM As discover(): up to a `.git` dir or the drive root, the first root manifest, else the
+REM topmost `root "false"` one -- either way the last scanned, so ENVY_D_* are its own.
 :findloop
-if exist "!ENVY_DIR!\envy.lua" (
-    call :read_root "!ENVY_DIR!\envy.lua"
-    if "!ENVY_IS_ROOT!"=="true" (
-        set "ENVY_MANIFEST=!ENVY_DIR!\envy.lua"
-        goto :found
-    ) else (
-        set "ENVY_CANDIDATE=!ENVY_DIR!\envy.lua"
-    )
-)
-REM A repo is a hard boundary, matching discover() in src/manifest.cpp. The trailing
-REM backslash makes `if exist` test for a directory, as discover()'s is_directory does.
-if exist "!ENVY_DIR!\.git\" (
-    if defined ENVY_CANDIDATE (
-        set "ENVY_MANIFEST=!ENVY_CANDIDATE!"
-        goto :found
-    )
-    echo ERROR: envy.lua not found >&2 & exit /b 1
-)
+if not exist "!ENVY_DIR!\envy.lua" goto :walk_up
+set "ENVY_SCAN_FILE=!ENVY_DIR!\envy.lua"
+call :scan_header
+REM A flag, not errorlevel: `exit /b 1` from the scan's `for` reached cmd /c as 0.
+if defined ENVY_BAD exit /b 1
+set "ENVY_MANIFEST=!ENVY_SCAN_FILE!"
+if not "!ENVY_D_root!"=="false" goto :found
+:walk_up
+REM The trailing backslash makes `if exist` test for a directory, as discover() does.
+if exist "!ENVY_DIR!\.git\" goto :walk_end
 for %%I in ("!ENVY_DIR!\..") do set "ENVY_PARENT=%%~fI"
-if "!ENVY_PARENT!"=="!ENVY_DIR!" (
-    if defined ENVY_CANDIDATE (
-        set "ENVY_MANIFEST=!ENVY_CANDIDATE!"
-        goto :found
-    )
-    echo ERROR: envy.lua not found >&2 & exit /b 1
-)
+if "!ENVY_PARENT!"=="!ENVY_DIR!" goto :walk_end
 set "ENVY_DIR=!ENVY_PARENT!"
 goto :findloop
+:walk_end
+if not defined ENVY_MANIFEST (echo ERROR: envy.lua not found >&2 & exit /b 1)
 :found
-
-set "ENVY_VERSION="
-set "ENVY_CACHE_LOCAL="
-set "ENVY_CACHE_MODE="
-set "ENVY_STATE_DIR_REL="
-set "ENVY_MANIFEST_MIRROR="
-set "ENVY_SUMS_PIN="
-
-REM Header only, stopping at the first code line, matching parse_envy_meta. No line cap. No
-REM `delims=` override (default space+tab keeps a tab-indented comment's tab out of %%a);
-REM `eol=` clears cmd's `;` comment char, and is last because it eats the next character.
-for /f "usebackq tokens=1,2,3,* eol=" %%a in ("!ENVY_MANIFEST!") do (
-    set "ENVY_TOK=%%a"
-    if not "!ENVY_TOK:~0,2!"=="--" goto :done_parse
-    if "%%a"=="--" if "%%b"=="@envy" (
-        set "ENVY_KEY=%%c"
-        set "ENVY_RAW=%%d"
-        if defined ENVY_RAW (
-            call :quoted_value
-            if defined ENVY_VAL (
-                if "!ENVY_KEY!"=="version" set "ENVY_VERSION=!ENVY_VAL!"
-                if "!ENVY_KEY!"=="cache-local" set "ENVY_CACHE_LOCAL=!ENVY_VAL!"
-                if "!ENVY_KEY!"=="cache-mode" set "ENVY_CACHE_MODE=!ENVY_VAL!"
-                if "!ENVY_KEY!"=="state-dir" set "ENVY_STATE_DIR_REL=!ENVY_VAL!"
-                if "!ENVY_KEY!"=="mirror" set "ENVY_MANIFEST_MIRROR=!ENVY_VAL!"
-                if "!ENVY_KEY!"=="sha256sums" set "ENVY_SUMS_PIN=!ENVY_VAL!"
-            )
-        )
-    )
-)
-:done_parse
+set "ENVY_VERSION=!ENVY_D_version!"
+set "ENVY_CACHE_LOCAL=!ENVY_D_cache-local!"
+set "ENVY_CACHE_MODE=!ENVY_D_cache-mode!"
+set "ENVY_STATE_DIR_REL=!ENVY_D_state-dir!"
+set "ENVY_MANIFEST_MIRROR=!ENVY_D_mirror!"
+set "ENVY_SUMS_PIN=!ENVY_D_sha256sums!"
 
 REM Captured before the resolution chain overwrites it: a pin is meaningless against a
 REM resolved version.
 set "ENVY_PINNED_VERSION=!ENVY_VERSION!"
+
+REM envy would refuse it, so fetching it would only fail later; `1.2.3/../x` leaves envy\.
+if not defined ENVY_VERSION goto :pin_ok
+set "ENVY_V=!ENVY_VERSION!"
+call :is_version
+if not errorlevel 1 goto :pin_ok
+echo ERROR: '@envy version' must be MAJOR.MINOR.PATCH, got '!ENVY_VERSION!' in !ENVY_MANIFEST! >&2
+exit /b 1
+:pin_ok
 
 REM Fail closed before any network: a pin that silently stops verifying is worse than none.
 if defined ENVY_SUMS_PIN if not defined ENVY_PINNED_VERSION (
@@ -85,7 +75,7 @@ if defined ENVY_SUMS_PIN if not defined ENVY_PINNED_VERSION (
     exit /b 1
 )
 
-REM Precedence: ENVY_MIRROR env > @envy mirror > upstream, matching src/reexec.cpp.
+REM Precedence: ENVY_MIRROR env > @envy mirror > upstream, as envy_release_mirror() has it.
 REM ENVY_DEFAULT_MIRROR is always envy's own release URL, never a copy of the directive's.
 if defined ENVY_ENV_MIRROR (
     set "ENVY_MIRROR=!ENVY_ENV_MIRROR!"
@@ -105,8 +95,8 @@ if "!ENVY_MIRROR:~-1!"=="/" (
 set "ENVY_MIRROR_IS_S3="
 if /i "!ENVY_MIRROR:~0,5!"=="s3://" set "ENVY_MIRROR_IS_S3=1"
 
-REM Bare `aws`, not `aws.exe`: PATHEXT also resolves the aws.cmd/aws.bat shims. The
-REM curl.exe/tar.exe probes below name the exe deliberately, to stay policy-proof.
+REM Bare `aws`, not `aws.exe`: PATHEXT also resolves the aws.cmd/aws.bat shims. curl.exe and
+REM tar.exe go by System32 path, to stay policy-proof.
 if not defined ENVY_MIRROR_IS_S3 goto :mirror_ok
 where /q aws && goto :mirror_ok
 echo ERROR: mirror "!ENVY_MIRROR!" is an s3:// URI but the aws CLI was not found on PATH. >&2
@@ -128,15 +118,25 @@ REM Tiers, in order, matching resolve_cache_root() in src/cache.cpp. No expansio
 REM kind, so this script and the binary have no grammar to disagree about. Flat `goto`, not
 REM if/else: in parens cmd re-parses REM lines and a stray `(`/`&`/`>` breaks the block.
 if not defined ENVY_CACHE_ROOT goto :resolve_project_cache
+REM Rejected, not absolutized or collapsed: the OS walks `..` through junctions; envy can't.
 set "ENVY_CACHE=!ENVY_CACHE_ROOT!"
-call :require_absolute
-if errorlevel 1 exit /b 1
-goto :cache_resolved
+set "ENVY_ABS=!ENVY_CACHE!"
+call :is_absolute
+if errorlevel 1 goto :bad_override
+set "ENVY_DOTS=\!ENVY_CACHE:/=\!\"
+if "!ENVY_DOTS:\..\=!"=="!ENVY_DOTS!" goto :cache_resolved
+:bad_override
+echo ERROR: ENVY_CACHE_ROOT must be an absolute path with no '..': !ENVY_CACHE! >&2
+exit /b 1
 
 :resolve_project_cache
-REM Guarded because an unguarded join yields "\envy" -- *defined*, so `if exist` takes the
-REM drive root for it.
-if defined LOCALAPPDATA set "ENVY_SHARED_CACHE=!LOCALAPPDATA!\envy"
+REM LOCALAPPDATA alone, and only absolute, as platform_win.cpp reads it. Guarded: an
+REM unguarded join yields "\envy" -- *defined*, so `if exist` takes the drive root for it.
+if not defined LOCALAPPDATA goto :shared_cache_set
+set "ENVY_ABS=!LOCALAPPDATA!"
+call :is_absolute
+if not errorlevel 1 set "ENVY_SHARED_CACHE=!LOCALAPPDATA!\envy"
+:shared_cache_set
 
 REM @envy state-dir, else the manifest's own directory -- never `.envy`, which sits inside
 REM the default local tree `.envy\cache` and would let a cache wipe erase the marker.
@@ -160,9 +160,9 @@ if not defined ENVY_MODE if defined ENVY_CACHE_LOCAL set "ENVY_MODE=local"
 if not defined ENVY_MODE set "ENVY_MODE=shared"
 
 if "!ENVY_MODE!"=="local" goto :cache_local
-REM Shared mode *is* the platform default, so with LOCALAPPDATA unset there is no root.
+REM Shared mode *is* the platform default: with LOCALAPPDATA unset or relative, no root.
 if defined ENVY_SHARED_CACHE goto :cache_shared_ok
-echo ERROR: cannot determine a cache root: LOCALAPPDATA is not set. Set ENVY_CACHE_ROOT, >&2
+echo ERROR: cannot determine a cache root: LOCALAPPDATA is not an absolute path. Set ENVY_CACHE_ROOT, >&2
 echo        or give the project a local cache. >&2
 exit /b 1
 :cache_shared_ok
@@ -190,12 +190,13 @@ if "!ENVY_VERSION!"=="" (
 if not "!ENVY_VERSION!"=="" goto :version_resolved
 
 REM 'envy mirror-envy' writes `latest` at the mirror root, so a private mirror answers.
-set "ENVY_LATEST_TMP=!TEMP!\envy-latest-%RANDOM%%RANDOM%.txt"
 set "ENVY_GOT="
+call :private_dir ENVY_LATEST_DIR || goto :latest_cleanup
+set "ENVY_LATEST_TMP=!ENVY_LATEST_DIR!\latest.txt"
 if defined ENVY_MIRROR_IS_S3 (
     call aws s3 cp --only-show-errors "!ENVY_MIRROR!/latest" "!ENVY_LATEST_TMP!" >nul 2>&1 && set "ENVY_GOT=1"
 ) else (
-    where /q curl.exe && (curl.exe -fsSL --connect-timeout 10 --max-time 300 "!ENVY_MIRROR!/latest" -o "!ENVY_LATEST_TMP!" >nul 2>&1 && set "ENVY_GOT=1")
+    if exist "!ENVY_CURL!" ("!ENVY_CURL!" -fsSL --connect-timeout 10 --max-time 300 "!ENVY_MIRROR!/latest" -o "!ENVY_LATEST_TMP!" >nul 2>&1 && set "ENVY_GOT=1")
 )
 if not defined ENVY_GOT goto :latest_cleanup
 REM Unquoted for /f (a literal, not a filename -- no usebackq), staged so a whitespace-only
@@ -206,7 +207,7 @@ for /f "tokens=1" %%v in ("!ENVY_RAW_VERSION!") do set "ENVY_VERSION=%%v"
 set "ENVY_VERSION_SRC=!ENVY_MIRROR!/latest"
 call :check_version
 :latest_cleanup
-del "!ENVY_LATEST_TMP!" 2>nul
+if defined ENVY_LATEST_DIR rmdir /s /q "!ENVY_LATEST_DIR!" 2>nul
 if not "!ENVY_VERSION!"=="" goto :version_resolved
 
 REM GitHub serves no `latest` object, so fall back to its redirect. Skipped for s3://
@@ -215,23 +216,24 @@ if defined ENVY_MIRROR_IS_S3 goto :version_fallback
 
 REM Parse the tag from the end of the redirect chain, not hop 1 (a repo rename inserts a
 REM hop ending in `latest`). To a file behind &&: --fail writes -w output on an HTTP error.
-set "ENVY_EFF_TMP=!TEMP!\envy-effective-%RANDOM%%RANDOM%.txt"
 set "ENVY_EFFECTIVE="
 set "ENVY_TAG="
 set "ENVY_GOT="
-where /q curl.exe && (curl.exe -fsSL -o nul -w "%%{url_effective}" --connect-timeout 5 --max-time 15 "!ENVY_LATEST_URL!" >"!ENVY_EFF_TMP!" 2>nul && set "ENVY_GOT=1")
+call :private_dir ENVY_EFF_DIR || goto :effective_cleanup
+set "ENVY_EFF_TMP=!ENVY_EFF_DIR!\effective.txt"
+if exist "!ENVY_CURL!" ("!ENVY_CURL!" -fsSL -o nul -w "%%{url_effective}" --connect-timeout 5 --max-time 15 "!ENVY_LATEST_URL!" >"!ENVY_EFF_TMP!" 2>nul && set "ENVY_GOT=1")
 REM goto, not `if defined ... set /p`: cmd redirects whether or not the `if` body runs.
 if not defined ENVY_GOT goto :effective_cleanup
 set /p ENVY_EFFECTIVE=<"!ENVY_EFF_TMP!"
 :effective_cleanup
-del "!ENVY_EFF_TMP!" 2>nul
+if defined ENVY_EFF_DIR rmdir /s /q "!ENVY_EFF_DIR!" 2>nul
 if defined ENVY_EFFECTIVE set "ENVY_EFFECTIVE=!ENVY_EFFECTIVE:/=\!"
 if defined ENVY_EFFECTIVE for %%a in ("!ENVY_EFFECTIVE!") do set "ENVY_TAG=%%~nxa"
 if defined ENVY_TAG set "ENVY_VERSION=!ENVY_TAG!"
 if defined ENVY_TAG if "!ENVY_TAG:~0,1!"=="v" set "ENVY_VERSION=!ENVY_TAG:~1!"
 REM PowerShell fallback: AllowAutoRedirect defaults on, so ResponseUri ends the chain.
 if "!ENVY_VERSION!"=="" (
-    for /f "tokens=*" %%u in ('powershell -NoProfile -Command "$ProgressPreference='SilentlyContinue'; try { $resp=[System.Net.WebRequest]::Create('!ENVY_LATEST_URL!').GetResponse(); $u=$resp.ResponseUri.AbsoluteUri; $resp.Close(); ($u -split '/')[-1] -replace '^v','' } catch {}" 2^>nul') do set "ENVY_VERSION=%%u"
+    for /f "tokens=*" %%u in ('^""!ENVY_POWERSHELL!" -NoProfile -Command "$ProgressPreference='SilentlyContinue'; try { $resp=[System.Net.WebRequest]::Create('!ENVY_LATEST_URL!').GetResponse(); $u=$resp.ResponseUri.AbsoluteUri; $resp.Close(); ($u -split '/')[-1] -replace '^v','' } catch {}" 2^>nul^"') do set "ENVY_VERSION=%%u"
 )
 set "ENVY_VERSION_SRC=!ENVY_LATEST_URL!"
 call :check_version
@@ -256,10 +258,8 @@ if defined ENVY_USES_NEW_DIRECTIVES if not "!ENVY_VERSION!"=="0.0.0" (
     if errorlevel 1 exit /b 1
 )
 
-REM Regular and non-empty: bare `if exist` accepts a directory or a zero-length file.
 set "ENVY_BIN=!ENVY_CACHE!\envy\!ENVY_VERSION!\envy.exe"
-set "ENVY_BIN_OK="
-if exist "!ENVY_BIN!" if not exist "!ENVY_BIN!\" for %%I in ("!ENVY_BIN!") do if not "%%~zI"=="0" set "ENVY_BIN_OK=1"
+call :usable "!ENVY_BIN!"
 if defined ENVY_BIN_OK goto :run
 
 REM A local tree borrows the user's own copy. Above the "Downloading envy" banner, so a hit
@@ -268,8 +268,7 @@ if not "!ENVY_MODE!"=="local" goto :no_shared_probe
 if defined ENVY_SUMS_PIN goto :no_shared_probe
 if not defined ENVY_SHARED_CACHE goto :no_shared_probe
 set "ENVY_SHARED_BIN=!ENVY_SHARED_CACHE!\envy\!ENVY_VERSION!\envy.exe"
-set "ENVY_BIN_OK="
-if exist "!ENVY_SHARED_BIN!" if not exist "!ENVY_SHARED_BIN!\" for %%I in ("!ENVY_SHARED_BIN!") do if not "%%~zI"=="0" set "ENVY_BIN_OK=1"
+call :usable "!ENVY_SHARED_BIN!"
 if not defined ENVY_BIN_OK goto :no_shared_probe
 set "ENVY_BIN=!ENVY_SHARED_BIN!"
 goto :run
@@ -283,18 +282,10 @@ set "ENVY_ARCHIVE=envy-windows-!ENVY_ARCH!.zip"
 set "ENVY_URL=!ENVY_MIRROR!/v!ENVY_VERSION!/!ENVY_ARCHIVE!"
 REM Escape single quotes for PowerShell.
 set "ENVY_SAFE_URL=!ENVY_URL:'=''!"
-REM Atomic mkdir: %RANDOM% collides across concurrent bootstraps, mkdir does not.
-set /a ENVY_TEMP_TRIES=0
-:mktemp
-set "ENVY_TEMP_DIR=!TEMP!\envy-%RANDOM%%RANDOM%"
-mkdir "!ENVY_TEMP_DIR!" 2>nul && goto :gottemp
-set /a ENVY_TEMP_TRIES+=1
-if !ENVY_TEMP_TRIES! LSS 10 goto :mktemp
-echo ERROR: Could not create a temp directory under !TEMP! >&2 & exit /b 1
-:gottemp
+call :private_dir ENVY_TEMP_DIR || (echo ERROR: Could not create a temp directory under !TEMP! >&2 & exit /b 1)
 set "ENVY_TEMP_ZIP=!ENVY_TEMP_DIR!.zip"
 
-REM Download: prefer native curl.exe (policy-resistant), fall back to PowerShell.
+REM Download: prefer System32's curl.exe (policy-resistant), fall back to PowerShell.
 set "ENVY_OK="
 if defined ENVY_MIRROR_IS_S3 goto :dl_s3
 goto :dl_http
@@ -306,9 +297,9 @@ call aws s3 cp --only-show-errors "!ENVY_URL!" "!ENVY_TEMP_ZIP!" && set "ENVY_OK
 goto :dl_done
 
 :dl_http
-where /q curl.exe && (curl.exe -fsSL "!ENVY_URL!" -o "!ENVY_TEMP_ZIP!" && set "ENVY_OK=1")
+if exist "!ENVY_CURL!" ("!ENVY_CURL!" -fsSL "!ENVY_URL!" -o "!ENVY_TEMP_ZIP!" && set "ENVY_OK=1")
 if not defined ENVY_OK (
-    powershell -NoProfile -Command "$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri '!ENVY_SAFE_URL!' -OutFile '!ENVY_TEMP_ZIP!' -UseBasicParsing" && set "ENVY_OK=1"
+    "!ENVY_POWERSHELL!" -NoProfile -Command "$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri '!ENVY_SAFE_URL!' -OutFile '!ENVY_TEMP_ZIP!' -UseBasicParsing" && set "ENVY_OK=1"
 )
 
 :dl_done
@@ -324,9 +315,9 @@ set "ENVY_OK="
 if defined ENVY_MIRROR_IS_S3 (
     call aws s3 cp --only-show-errors "!ENVY_SUMS_URL!" "!ENVY_SUMS_FILE!" && set "ENVY_OK=1"
 ) else (
-    where /q curl.exe && (curl.exe -fsSL "!ENVY_SUMS_URL!" -o "!ENVY_SUMS_FILE!" && set "ENVY_OK=1")
+    if exist "!ENVY_CURL!" ("!ENVY_CURL!" -fsSL "!ENVY_SUMS_URL!" -o "!ENVY_SUMS_FILE!" && set "ENVY_OK=1")
     if not defined ENVY_OK (
-        powershell -NoProfile -Command "$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri '!ENVY_SAFE_SUMS_URL!' -OutFile '!ENVY_SUMS_FILE!' -UseBasicParsing" && set "ENVY_OK=1"
+        "!ENVY_POWERSHELL!" -NoProfile -Command "$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri '!ENVY_SAFE_SUMS_URL!' -OutFile '!ENVY_SUMS_FILE!' -UseBasicParsing" && set "ENVY_OK=1"
     )
 )
 if not defined ENVY_OK (echo ERROR: Failed to download !ENVY_SUMS_URL! >&2 & rmdir /s /q "!ENVY_TEMP_DIR!" 2>nul & del "!ENVY_TEMP_ZIP!" 2>nul & exit /b 1)
@@ -364,63 +355,152 @@ if /i not "!ENVY_HASH_OUT!"=="!ENVY_WANT!" (
 )
 :attest_done
 
-REM Extract: prefer native tar.exe (bsdtar reads zip), fall back to Expand-Archive.
+REM Extract: prefer System32's tar.exe (bsdtar reads zip), fall back to Expand-Archive.
 set "ENVY_OK="
-where /q tar.exe && (tar.exe -xf "!ENVY_TEMP_ZIP!" -C "!ENVY_TEMP_DIR!" && set "ENVY_OK=1")
+if exist "!ENVY_TAR!" ("!ENVY_TAR!" -xf "!ENVY_TEMP_ZIP!" -C "!ENVY_TEMP_DIR!" && set "ENVY_OK=1")
 if not defined ENVY_OK (
-    powershell -NoProfile -Command "$ProgressPreference='SilentlyContinue'; Expand-Archive -Path '!ENVY_TEMP_ZIP!' -DestinationPath '!ENVY_TEMP_DIR!' -Force" && set "ENVY_OK=1"
+    "!ENVY_POWERSHELL!" -NoProfile -Command "$ProgressPreference='SilentlyContinue'; Expand-Archive -Path '!ENVY_TEMP_ZIP!' -DestinationPath '!ENVY_TEMP_DIR!' -Force" && set "ENVY_OK=1"
 )
 if not defined ENVY_OK (echo ERROR: Failed to extract envy >&2 & rmdir /s /q "!ENVY_TEMP_DIR!" 2>nul & del "!ENVY_TEMP_ZIP!" 2>nul & exit /b 1)
 del "!ENVY_TEMP_ZIP!" 2>nul
+del "!ENVY_TEMP_DIR!\SHA256SUMS" 2>nul
 REM tar succeeds on an empty archive; without this, :run reports a missing path instead.
 if not exist "!ENVY_TEMP_DIR!\envy.exe" (echo ERROR: archive from !ENVY_URL! contained no envy binary >&2 & rmdir /s /q "!ENVY_TEMP_DIR!" 2>nul & exit /b 1)
+REM These name a tree other than this launcher's (--local and --shared only `cache` takes),
+REM so a pass here would fill the wrong one: such a command runs from TEMP.
+REM cmd splits `--flag=value` at the `=`, so the bare names catch both spellings.
 set "ENVY_BIN=!ENVY_TEMP_DIR!\envy.exe"
+set "ENVY_SCAN=1"
+for %%A in (%*) do if defined ENVY_SCAN (
+    if "%%~A"=="--" set "ENVY_SCAN="
+    for %%O in (--local --shared --cache-root --project) do if "%%~A"=="%%O" goto :run
+)
+REM Install pass: the download places itself by the project's rules and prints where; the
+REM installed copy runs. Nothing printed (unwritable, refused, too old): run from TEMP.
+set "ENVY_DEPLOYED="
+for /f "delims=" %%R in ('^""!ENVY_TEMP_DIR!\envy.exe" --project "%~dp0." cache --self-deploy 2^>nul^"') do set "ENVY_DEPLOYED=%%R"
+if not defined ENVY_DEPLOYED goto :run
+set "ENVY_INSTALLED=!ENVY_CACHE!\envy\!ENVY_VERSION!\envy.exe"
+call :usable "!ENVY_INSTALLED!"
+if defined ENVY_BIN_OK goto :installed
+REM Landed, but not here: this script and envy disagree on the root. Say so, every run.
+echo WARNING: envy installed itself in !ENVY_DEPLOYED!, but this launcher looks in >&2
+echo          !ENVY_CACHE!, so every run downloads it again. Please report this to envy. >&2
+set "ENVY_INSTALLED=!ENVY_DEPLOYED!\envy\!ENVY_VERSION!\envy.exe"
+call :usable "!ENVY_INSTALLED!"
+if not defined ENVY_BIN_OK goto :run
+:installed
+set "ENVY_BIN=!ENVY_INSTALLED!"
+rmdir /s /q "!ENVY_TEMP_DIR!" 2>nul
+REM Antivirus may still hold the exe that just ran; one retry after a second.
+if exist "!ENVY_TEMP_DIR!" (ping -n 2 -w 1000 127.0.0.1 >nul & rmdir /s /q "!ENVY_TEMP_DIR!" 2>nul)
 goto :run
 
-REM :read_root -- ENVY_IS_ROOT out, manifest path in %1. Header-only scan, same rules as
-REM the one above. A subroutine so the early-exit `goto` lands at a scope's top level
-REM instead of tearing out of the caller's `if exist (...)` block. Reached only by `call`.
-:read_root
-set "ENVY_IS_ROOT=true"
-for /f "usebackq tokens=1,2,3,4 eol=" %%a in ("%~1") do (
+REM :private_dir -- a new directory under TEMP, this launch's alone, into the variable %1;
+REM errorlevel 1 if TEMP refuses one. mkdir is the claim. Every cmd started in one second
+REM draws the same %RANDOM% sequence, so the Nth launcher of a busy second meets N-1 taken
+REM names: each costs a retry, never the launch. Only a name nobody holds counts as failing.
+REM Reached only by `call`.
+:private_dir
+set "%~1="
+set /a ENVY_DIR_TRIES=0
+:private_dir_next
+set "ENVY_DIR=!TEMP!\envy-%RANDOM%%RANDOM%"
+mkdir "!ENVY_DIR!" 2>nul && (set "%~1=!ENVY_DIR!" & exit /b 0)
+if exist "!ENVY_DIR!" goto :private_dir_next
+set /a ENVY_DIR_TRIES+=1
+if !ENVY_DIR_TRIES! LSS 3 goto :private_dir_next
+exit /b 1
+
+REM :usable -- ENVY_BIN_OK out, path in %1: regular and non-empty, since bare `if exist`
+REM accepts a directory or a zero-length file. Reached only by `call`.
+:usable
+set "ENVY_BIN_OK="
+if exist "%~1" if not exist "%~1\" if not "%~z1"=="0" set "ENVY_BIN_OK=1"
+exit /b 0
+
+REM :scan_header -- ENVY_SCAN_FILE in, ENVY_D_<key> out; header only. Sets ENVY_BAD, and says
+REM why, on what envy rejects: a malformed, empty or repeated directive. `call` only.
+:scan_header
+for %%k in (!ENVY_KEYS!) do set "ENVY_D_%%k="
+set "ENVY_SEEN= "
+set "ENVY_BAD="
+REM Default delims keep a leading tab out of %%a; `eol=` clears `;` and must go last. With
+REM [a-z0-9-] as delims, a key byte outside them is the only token the inner `for` sees.
+for /f "usebackq tokens=1,2,3,* eol=" %%a in ("!ENVY_SCAN_FILE!") do (
     set "ENVY_TOK=%%a"
-    if not "!ENVY_TOK:~0,2!"=="--" goto :read_root_done
-    if "%%a"=="--" if "%%b"=="@envy" if "%%c"=="root" (
-        set "ENVY_VAL=%%d"
-        set "ENVY_VAL=!ENVY_VAL:"=!"
-        if "!ENVY_VAL!"=="false" set "ENVY_IS_ROOT=false"
+    if not "!ENVY_TOK:~0,2!"=="--" goto :scan_header_done
+    set "ENVY_TAG=%%b"
+    set "ENVY_BAD="
+    if "!ENVY_TOK:~0,7!"=="--@envy" set "ENVY_BAD=malformed"
+    if "%%a"=="--" if "!ENVY_TAG:~0,5!"=="@envy" (
+        set "ENVY_RAW=%%d"
+        if not "%%b"=="@envy" set "ENVY_BAD=malformed"
+        if not defined ENVY_RAW set "ENVY_BAD=malformed"
+        if not defined ENVY_BAD for /f "delims=abcdefghijklmnopqrstuvwxyz0123456789-" %%x in ("%%c") do set "ENVY_BAD=malformed"
+        if not defined ENVY_BAD call :directive_value
+        if not defined ENVY_BAD if not "!ENVY_SEEN: %%c =!"=="!ENVY_SEEN!" set "ENVY_BAD=repeated"
+        if not defined ENVY_BAD set "ENVY_SEEN=!ENVY_SEEN!%%c "
+        if not defined ENVY_BAD for %%k in (!ENVY_KEYS!) do if "%%c"=="%%k" set "ENVY_D_%%k=!ENVY_VAL!"
+    )
+    if defined ENVY_BAD (
+        set "ENVY_BAD_LINE=%%a %%b %%c %%d"
+        goto :scan_header_done
     )
 )
-:read_root_done
+:scan_header_done
+if defined ENVY_BAD echo ERROR: !ENVY_BAD! '@envy' directive in !ENVY_SCAN_FILE!: !ENVY_BAD_LINE! >&2
 exit /b 0
 
-REM :quoted_value -- ENVY_RAW in (a directive's `*` remainder, opening quote onward),
-REM ENVY_VAL out. `for /f` skips leading delimiters, so with `"` as delimiter the value is
-REM token 1 and ends at the closing quote, matching parse_directive_line(). A `\"` inside a
-REM value still splits early -- see docs/envy-init.md. Options are caret-escaped and
-REM unquoted: `delims="` cannot be written inside quotes. Reached only by `call`.
-:quoted_value
+REM :directive_value -- ENVY_RAW (opening quote onward) in; ENVY_VAL, up to the closing quote,
+REM or ENVY_BAD out. A leading byte is a quote iff dropping it leaves the unquoted text alone.
+:directive_value
 set "ENVY_VAL="
+set "ENVY_UNQ=!ENVY_RAW:"=!"
+set "ENVY_REST=!ENVY_RAW:~1!"
+if not defined ENVY_REST (set "ENVY_BAD=malformed" & exit /b 0)
+set "ENVY_REST_UNQ=!ENVY_REST:"=!"
+if not "!ENVY_UNQ!"=="!ENVY_REST_UNQ!" (set "ENVY_BAD=malformed" & exit /b 0)
+if "!ENVY_REST_UNQ!"=="!ENVY_REST!" (set "ENVY_BAD=malformed" & exit /b 0)
+set "ENVY_AFTER=!ENVY_REST:~1!"
+if not defined ENVY_AFTER (set "ENVY_BAD=empty" & exit /b 0)
+set "ENVY_AFTER_UNQ=!ENVY_AFTER:"=!"
+if "!ENVY_REST_UNQ!"=="!ENVY_AFTER_UNQ!" (set "ENVY_BAD=empty" & exit /b 0)
+REM `for /f` skips leading delimiters, so with `"` as delimiter the value is token 1.
 for /f tokens^=1^ delims^=^" %%v in ("!ENVY_RAW!") do set "ENVY_VAL=%%v"
-if defined ENVY_VAL set "ENVY_VAL=!ENVY_VAL:\\=\!"
+if "!ENVY_VAL:~0,1!"==" " set "ENVY_BAD=malformed"
+if "!ENVY_VAL:~-1!"==" " set "ENVY_BAD=malformed"
 exit /b 0
 
-REM :require_absolute -- ENVY_CACHE in; errorlevel 1 when not absolute. Rejected, not
-REM absolutized: the binary anchors a relative override to its own cwd. `call` only.
-:require_absolute
-if "!ENVY_CACHE:~0,2!"=="\\" exit /b 0
-if "!ENVY_CACHE:~0,2!"=="//" exit /b 0
-if "!ENVY_CACHE:~1,2!"==":\" exit /b 0
-if "!ENVY_CACHE:~1,2!"==":/" exit /b 0
-echo ERROR: ENVY_CACHE_ROOT must be an absolute path: !ENVY_CACHE! >&2
+REM :is_version -- errorlevel 0 when ENVY_V is MAJOR.MINOR.PATCH. Pure batch: a findstr pipe
+REM costs a cmd and a process per call and re-parses `&` in the value.
+:is_version
+if not defined ENVY_V exit /b 1
+set "ENVY_VX=!ENVY_V!"
+for %%n in (0 1 2 3 4 5 6 7 8 9) do set "ENVY_VX=!ENVY_VX:%%n=!"
+if not "!ENVY_VX!"==".." exit /b 1
+if "!ENVY_V:~0,1!"=="." exit /b 1
+if "!ENVY_V:~-1!"=="." exit /b 1
+if not "!ENVY_V:..=!"=="!ENVY_V!" exit /b 1
+exit /b 0
+
+REM :is_absolute -- errorlevel 0 when ENVY_ABS (defined) names a drive or UNC root, as
+REM std::filesystem::path::is_absolute does. `call` only.
+:is_absolute
+if "!ENVY_ABS:~0,2!"=="\\" exit /b 0
+if "!ENVY_ABS:~0,2!"=="//" exit /b 0
+if "!ENVY_ABS:~1,2!"==":\" exit /b 0
+if "!ENVY_ABS:~1,2!"==":/" exit /b 0
 exit /b 1
 
 REM :guard_directive_version -- errorlevel 1 when the resolved envy predates the cache
 REM directives this manifest uses. Field-wise integer compare: 0.10.0 > 0.2.0. `call` only.
 :guard_directive_version
-echo(!ENVY_MIN_DIRECTIVE_VERSION!|findstr /r /x /c:"[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*" >nul 2>&1
+set "ENVY_V=!ENVY_MIN_DIRECTIVE_VERSION!"
+call :is_version
 if errorlevel 1 exit /b 0
-echo(!ENVY_VERSION!|findstr /r /x /c:"[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*" >nul 2>&1
+set "ENVY_V=!ENVY_VERSION!"
+call :is_version
 if errorlevel 1 exit /b 0
 for /f "tokens=1-3 delims=." %%x in ("!ENVY_VERSION!") do (
     set "ENVY_A1=%%x" & set "ENVY_A2=%%y" & set "ENVY_A3=%%z"
@@ -443,7 +523,8 @@ REM is MAJOR.MINOR.PATCH, deferring to the next tier. Delayed-expanded, so an `&
 REM mirror's `latest` is data, not a command.
 :check_version
 if not defined ENVY_VERSION exit /b 0
-echo(!ENVY_VERSION!|findstr /r /x /c:"[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*" >nul 2>&1
+set "ENVY_V=!ENVY_VERSION!"
+call :is_version
 if not errorlevel 1 exit /b 0
 echo WARNING: ignoring implausible envy version '!ENVY_VERSION!' from !ENVY_VERSION_SRC! >&2
 set "ENVY_VERSION="
@@ -454,8 +535,8 @@ REM digest. certutil first (System32, survives PowerShell lockdowns), but it is 
 REM LOLBin some environments block -- hence the Get-FileHash fallback. `call` only.
 :sha256
 set "ENVY_HASH_OUT="
-where /q certutil.exe && (
-    for /f "usebackq skip=1 tokens=*" %%h in (`certutil.exe -hashfile "!ENVY_HASH_FILE!" SHA256 2^>nul`) do (
+if exist "!ENVY_CERTUTIL!" (
+    for /f "usebackq skip=1 tokens=*" %%h in (`^""!ENVY_CERTUTIL!" -hashfile "!ENVY_HASH_FILE!" SHA256 2^>nul^"`) do (
         if not defined ENVY_HASH_OUT set "ENVY_HASH_OUT=%%h"
     )
 )
@@ -464,7 +545,7 @@ if defined ENVY_HASH_OUT set "ENVY_HASH_OUT=!ENVY_HASH_OUT: =!"
 call :sha256_len_ok
 if not defined ENVY_HASH_OUT (
     set "ENVY_SAFE_HASH_FILE=!ENVY_HASH_FILE:'=''!"
-    for /f "usebackq tokens=*" %%h in (`powershell -NoProfile -Command "try{(Get-FileHash -LiteralPath '!ENVY_SAFE_HASH_FILE!' -Algorithm SHA256).Hash}catch{}" 2^>nul`) do set "ENVY_HASH_OUT=%%h"
+    for /f "usebackq tokens=*" %%h in (`^""!ENVY_POWERSHELL!" -NoProfile -Command "try{(Get-FileHash -LiteralPath '!ENVY_SAFE_HASH_FILE!' -Algorithm SHA256).Hash}catch{}" 2^>nul^"`) do set "ENVY_HASH_OUT=%%h"
     call :sha256_len_ok
 )
 exit /b 0
@@ -479,6 +560,19 @@ exit /b 0
 
 REM --project ahead of the caller's argv: this script belongs to one project; take_last
 REM means a hand-typed --project wins. The dot keeps %~dp0's backslash off the quote.
-REM envy sync may rewrite this script; single line ensures cmd.exe never reads past here.
+REM envy install may rewrite this script; single lines ensure cmd.exe never reads past them.
 :run
-"!ENVY_BIN!" --project "%~dp0." %* & exit /b !ERRORLEVEL!
+if /i "%~1"=="activate" goto :cmd_session
+if /i "%~1"=="deactivate" goto :cmd_session
+goto :exec
+:cmd_session
+if /i "%~2"=="cmd" goto :apply
+goto :exec
+REM `activate cmd`/`deactivate cmd` change the caller's session: cmd expands the line, then
+REM `endlocal` drops our scope; envy's last line, `exit /b 0`, is the only way out with 0.
+:apply
+endlocal & (for /f "delims=" %%L in ('^""%ENVY_BIN%" --project "%~dp0." %*^"') do %%L) & exit /b 1
+REM `endlocal` first: envy gets the caller's env, and a `!` argument survives. The failed
+REM goto ends this batch (npm's cmd-shim trick): envy runs last, so its code is ours.
+:exec
+endlocal & goto #_undefined_# 2>nul || title %COMSPEC% & "%ENVY_BIN%" --project "%~dp0." %*
