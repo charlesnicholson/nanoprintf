@@ -20,6 +20,7 @@ cmake-build*
 *.so.*
 *.dylib
 *.exe
+!bin/*.exe
 *.out
 *.app
 *.i*86
