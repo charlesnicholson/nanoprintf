@@ -15,9 +15,9 @@
   ],
   "runtime.version": "Lua 5.4",
   "workspace.library": [
-    "build\/envy-cache\/envy\/0.9.1",
-    "~\/Library\/Caches\/envy\/envy\/0.9.1",
-    "~\/.cache\/envy\/envy\/0.9.1",
-    "${env:LOCALAPPDATA}\/envy\/envy\/0.9.1"
+    "build\/envy-cache\/envy\/0.10.0",
+    "~\/Library\/Caches\/envy\/envy\/0.10.0",
+    "~\/.cache\/envy\/envy\/0.10.0",
+    "${env:LOCALAPPDATA}\/envy\/envy\/0.10.0"
   ]
 }

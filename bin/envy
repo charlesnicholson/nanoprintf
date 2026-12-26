@@ -5,7 +5,7 @@ set -Eeuo pipefail
 ENVY_DEFAULT_MIRROR="https://github.com/envy-package-manager/envy/releases/download"
 ENVY_LATEST_URL="https://github.com/envy-package-manager/envy/releases/latest"
 ENVY_ENV_MIRROR="${ENVY_MIRROR:-}"
-ENVY_FALLBACK_VERSION="0.9.1"
+ENVY_FALLBACK_VERSION="0.10.0"
 ENVY_MIN_DIRECTIVE_VERSION="0.2.0"
 
 # Product scripts source this on every tool call. With envy cached, it starts only envy
@@ -28,7 +28,33 @@ resolve_script_dir() {
     dir_of "$src"; ENVY_SCRIPT_DIR="$(CDPATH= cd -P "$REPLY" && pwd -P)"
 }
 
+# The caller's PATH may hold this bin dir, whose `curl` or `tar` would start this launcher
+# again: until envy runs, PATH is without it. Nothing is started here either.
+leave_bin_dir() {
+    local rest="$PATH:" entry kept=""
+    while [[ -n "$rest" ]]; do
+        entry="${rest%%:*}" rest="${rest#*:}"
+        [[ "${entry:-.}" -ef "$ENVY_SCRIPT_DIR" ]] || kept+="$entry:"
+    done
+    ENVY_CALLER_PATH="$PATH" PATH="${kept%:}"
+}
+
+run_envy() { PATH="$ENVY_CALLER_PATH"; exec "$ENVY_BIN" "${ENVY_ARGS[@]}" "$@"; }
+
 is_version() { [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; }  # MAJOR.MINOR.PATCH, as envy
+version_lt() {  # $1 < $2, both MAJOR.MINOR.PATCH
+    local IFS=. a b i
+    read -r -a a <<< "$1"
+    read -r -a b <<< "$2"
+    for i in 0 1 2; do
+        if (( ${a[i]:-0} < ${b[i]:-0} )); then return 0; fi
+        if (( ${a[i]:-0} > ${b[i]:-0} )); then return 1; fi
+    done
+    return 1
+}
+
+# -f and -s too: bare -x passes a directory or a zero-length file, and exec then exits 126.
+usable_envy() { [[ -f "$1" && -s "$1" && -x "$1" ]]; }
 
 # Calls `$2 key value` per `-- @envy key "value"` in $1's header, value verbatim. Exits,
 # before any network, on a directive envy would reject: malformed, bad value, repeated.
@@ -86,6 +112,7 @@ find_manifest() {
 
 resolve_script_dir
 find_manifest || { echo "ERROR: envy.lua not found" >&2; exit 1; }
+leave_bin_dir
 ENVY_PINNED_VERSION="$ENVY_VERSION"  # a pin is meaningless against a resolved version
 
 # envy would refuse it, so fetching it would only fail later; `1.2.3/../x` leaves envy/.
@@ -183,6 +210,13 @@ else
     elif [[ "${XDG_CACHE_HOME:-}" == /* ]]; then ENVY_SHARED_CACHE="$XDG_CACHE_HOME/envy"
     elif [[ "${HOME:-}" == /* ]]; then ENVY_SHARED_CACHE="$HOME/.cache/envy"; fi
 
+    # Refused here, before any network, as envy would; an outranking marker is no excuse.
+    ENVY_USER_MODE="${ENVY_CACHE_MODE_OVERRIDE:-}"
+    case "$ENVY_USER_MODE" in ''|local|shared) ;; *)
+        echo "ERROR: ENVY_CACHE_MODE_OVERRIDE must be \"local\" or \"shared\", got: '$ENVY_USER_MODE'" >&2
+        exit 1 ;;
+    esac
+
     # @envy state-dir, else the manifest's own directory -- never `.envy`, which is inside
     # the default local tree `.envy/cache` and would let a cache wipe erase the marker.
     if [[ -n "$ENVY_STATE_DIR_REL" ]]; then ENVY_STATE_DIR="$ENVY_MANIFEST_DIR/$ENVY_STATE_DIR_REL"
@@ -198,6 +232,7 @@ else
     # A marker leaves no directive, so the version guard below needs it remembered.
     if [[ -f "$ENVY_STATE_DIR/.envy-cache-local" ]]; then ENVY_MODE=local; ENVY_MODE_FROM_MARKER=1
     elif [[ -f "$ENVY_STATE_DIR/.envy-cache-shared" ]]; then ENVY_MODE=shared; ENVY_MODE_FROM_MARKER=1
+    elif [[ -n "$ENVY_USER_MODE" ]]; then ENVY_MODE="$ENVY_USER_MODE"
     elif [[ -n "$ENVY_CACHE_MODE" ]]; then ENVY_MODE="$ENVY_CACHE_MODE"
     elif [[ -n "$ENVY_CACHE_LOCAL" ]]; then ENVY_MODE=local   # naming a tree is asking for it
     else ENVY_MODE=shared; fi
@@ -216,12 +251,13 @@ else
 fi
 
 if [[ -z "$ENVY_VERSION" ]]; then
-    if [[ -f "$ENVY_CACHE/envy/latest" ]]; then
-        ENVY_LATEST_VER=""  # first line only; stays empty if the file can't be read
-        { IFS= read -r ENVY_LATEST_VER < "$ENVY_CACHE/envy/latest"; } 2>/dev/null || true
-        ENVY_LATEST_VER="${ENVY_LATEST_VER%%[[:space:]]*}"
-        [[ -n "$ENVY_LATEST_VER" && -x "$ENVY_CACHE/envy/$ENVY_LATEST_VER/envy" ]] && ENVY_VERSION="$ENVY_LATEST_VER"
-    fi
+    for ENVY_HELD in "$ENVY_CACHE"/envy/*/envy; do  # the newest this cache holds
+        ENVY_HELD_VER="${ENVY_HELD%/envy}"; ENVY_HELD_VER="${ENVY_HELD_VER##*/}"
+        if is_version "$ENVY_HELD_VER" && usable_envy "$ENVY_HELD" &&
+           { [[ -z "$ENVY_VERSION" ]] || version_lt "$ENVY_VERSION" "$ENVY_HELD_VER"; }; then
+            ENVY_VERSION="$ENVY_HELD_VER"
+        fi
+    done
     # 'envy mirror-envy' writes `latest` at the mirror root, so a private mirror answers.
     if [[ -z "$ENVY_VERSION" ]]; then
         if ENVY_VERSION="$(mirror_cat "$ENVY_MIRROR/latest" 2>/dev/null)"; then
@@ -248,17 +284,6 @@ fi
 
 # An older envy silently ignores the cache directives below, resolving the *shared* cache
 # for a manifest asking for a hermetic tree and exiting 0. Refuse before downloading it.
-version_lt() {  # $1 < $2, both MAJOR.MINOR.PATCH
-    local IFS=. a b i
-    read -r -a a <<< "$1"
-    read -r -a b <<< "$2"
-    for i in 0 1 2; do
-        if (( ${a[i]:-0} < ${b[i]:-0} )); then return 0; fi
-        if (( ${a[i]:-0} > ${b[i]:-0} )); then return 1; fi
-    done
-    return 1
-}
-
 # 0.0.0 is a dev build, let through as in reexec_should(). Both shape tests matter: an
 # unstamped template would reach bash arithmetic and die under set -e. A marker counts too.
 if [[ -n "$ENVY_CACHE_LOCAL$ENVY_CACHE_MODE$ENVY_STATE_DIR_REL$ENVY_MODE_FROM_MARKER" \
@@ -277,9 +302,6 @@ ENVY_ARGS=(--project "$ENVY_SCRIPT_DIR")
 
 ENVY_BIN="$ENVY_CACHE/envy/$ENVY_VERSION/envy"
 
-# -f and -s too: bare -x passes a directory or a zero-length file, and exec then exits 126.
-usable_envy() { [[ -f "$1" && -s "$1" && -x "$1" ]]; }
-
 # Select, then exec once. Skipped under a sums pin (never re-hashed) and under
 # ENVY_CACHE_ROOT, where MODE is empty.
 if ! usable_envy "$ENVY_BIN" &&
@@ -287,9 +309,7 @@ if ! usable_envy "$ENVY_BIN" &&
     ENVY_BIN="$ENVY_SHARED_CACHE/envy/$ENVY_VERSION/envy"
 fi
 
-if usable_envy "$ENVY_BIN"; then
-    exec "$ENVY_BIN" "${ENVY_ARGS[@]}" "$@"
-fi
+if usable_envy "$ENVY_BIN"; then run_envy "$@"; fi
 
 # Platform and arch only pick the archive to download; checked after the cached-envy exec.
 case "$(uname -s)" in
@@ -305,7 +325,8 @@ esac
 echo "Downloading envy $ENVY_VERSION..." >&2
 # mktemp, not $$: a predictable name in a sticky /tmp is another user's to pre-create.
 ENVY_TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/envy-XXXXXXXX")"
-die() { echo "ERROR: $1" >&2; rm -rf "$ENVY_TMP_DIR"; exit 1; }
+trap 'rm -rf "$ENVY_TMP_DIR"' EXIT  # Ctrl-C too, but not an exec: envy may run from there
+die() { echo "ERROR: $1" >&2; exit 1; }
 ENVY_ARCHIVE="envy-$ENVY_PLATFORM-$ENVY_ARCH.tar.gz"
 ENVY_URL="$ENVY_MIRROR/v$ENVY_VERSION/$ENVY_ARCHIVE"
 
@@ -317,7 +338,7 @@ if [[ -n "$ENVY_SUMS_PIN" ]]; then
     mirror_cat "$ENVY_SUMS_URL" > "$ENVY_TMP_DIR/SHA256SUMS" || die "Failed to download $ENVY_SUMS_URL"
 
     # Anchor the chain on the manifest's pin before trusting anything the sums file says.
-    ENVY_GOT="$(sha256_file "$ENVY_TMP_DIR/SHA256SUMS")" || { rm -rf "$ENVY_TMP_DIR"; exit 1; }
+    ENVY_GOT="$(sha256_file "$ENVY_TMP_DIR/SHA256SUMS")" || exit 1
     hex_eq "$ENVY_GOT" "$ENVY_SUMS_PIN" || die "SHA256SUMS does not match the pinned '@envy sha256sums':
        expected $ENVY_SUMS_PIN
        got      $ENVY_GOT
@@ -329,7 +350,7 @@ if [[ -n "$ENVY_SUMS_PIN" ]]; then
         "$ENVY_TMP_DIR/SHA256SUMS" | head -1)"
     [[ -n "$ENVY_WANT" ]] || die "SHA256SUMS lists no entry for $ENVY_ARCHIVE"
 
-    ENVY_GOT="$(sha256_file "$ENVY_TMP_DIR/$ENVY_ARCHIVE")" || { rm -rf "$ENVY_TMP_DIR"; exit 1; }
+    ENVY_GOT="$(sha256_file "$ENVY_TMP_DIR/$ENVY_ARCHIVE")" || exit 1
     hex_eq "$ENVY_GOT" "$ENVY_WANT" || die "$ENVY_ARCHIVE failed attestation:
        SHA256SUMS says $ENVY_WANT
        downloaded      $ENVY_GOT"
@@ -348,7 +369,8 @@ for ENVY_ARG in "$@"; do
     case "$ENVY_ARG" in
         --) break ;;
         --local|--local=*|--shared|--shared=*|--cache-root|--cache-root=*|--project|--project=*)
-            exec "$ENVY_TMP_DIR/envy" "${ENVY_ARGS[@]}" "$@" ;;
+            ENVY_BIN="$ENVY_TMP_DIR/envy"
+            run_envy "$@" ;;
     esac
 done
 
@@ -364,4 +386,4 @@ if [[ -n "$ENVY_DEPLOYED" ]] && ! usable_envy "$ENVY_BIN"; then  # landed, but n
 fi
 if usable_envy "$ENVY_BIN"; then rm -rf "$ENVY_TMP_DIR" || true
 else ENVY_BIN="$ENVY_TMP_DIR/envy"; fi
-exec "$ENVY_BIN" "${ENVY_ARGS[@]}" "$@"
+run_envy "$@"

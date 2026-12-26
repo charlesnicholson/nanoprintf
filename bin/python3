@@ -1,8 +1,26 @@
 #!/usr/bin/env bash
-# envy-managed schema "9"
+# envy-managed schema "10"
 set -Eeuo pipefail
 ENVY_SCRIPT_DIR=.
 case "${BASH_SOURCE[0]}" in */*) ENVY_SCRIPT_DIR="${BASH_SOURCE[0]%/*}" ;; esac
+# The launcher beside a link may be missing, or not ours, unless the script is there too.
+if [[ -L "${BASH_SOURCE[0]}" && ( -L "$ENVY_SCRIPT_DIR/python3" ||
+  ! "${BASH_SOURCE[0]}" -ef "$ENVY_SCRIPT_DIR/python3" ) ]]; then
+  ENVY_SCRIPT_DIR="$(CDPATH= cd -P "$ENVY_SCRIPT_DIR/" && pwd -P)"
+  ENVY_REAL="$ENVY_SCRIPT_DIR/${BASH_SOURCE[0]##*/}"
+  while [[ -L "$ENVY_REAL" ]]; do
+    ENVY_LINK="$(PATH="/usr/bin:/bin:$PATH" readlink "$ENVY_REAL")"  # not a link to us
+    case "$ENVY_LINK" in /*) ;; *) ENVY_LINK="${ENVY_REAL%/*}/$ENVY_LINK" ;; esac
+    ENVY_REAL="$(CDPATH= cd -P "${ENVY_LINK%/*}/" && pwd -P)/${ENVY_LINK##*/}"
+  done
+  # A launcher's project is where it is, so one hard-linked elsewhere is another's.
+  if ! [[ ( -L "$ENVY_SCRIPT_DIR/envy" || "$ENVY_SCRIPT_DIR" -ef "${ENVY_REAL%/*}/" ) &&
+    "$ENVY_SCRIPT_DIR/envy" -ef "${ENVY_REAL%/*}/envy" ]]; then
+    echo "ERROR: ${BASH_SOURCE[0]} is a link, which envy can't run: run $ENVY_REAL," \
+      "or activate its project" >&2
+    exit 1
+  fi
+fi
 # The launcher runs in this bash and adds --project. `bin` runs the name's command, else
 # its product, installing what it needs and exec'ing in the project's activation.
 . "$ENVY_SCRIPT_DIR/envy" bin "python3" -- "$@"

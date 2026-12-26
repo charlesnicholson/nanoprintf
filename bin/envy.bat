@@ -1,5 +1,10 @@
 @echo off
 REM envy-managed bootstrap script - do not edit
+REM Delayed expansion, on below, eats a `!` in this script's own path: refuse it by name.
+setlocal DisableDelayedExpansion
+set "ENVY_DIR=%~dp0"
+if not "%ENVY_DIR:!=%"=="%ENVY_DIR%" goto :bang_path
+endlocal
 setlocal EnableDelayedExpansion
 
 REM A product shim earlier on PATH than a command this script runs starts this script again,
@@ -21,7 +26,7 @@ set "ENVY_DEFAULT_MIRROR=https://github.com/envy-package-manager/envy/releases/d
 set "ENVY_LATEST_URL=https://github.com/envy-package-manager/envy/releases/latest"
 set "ENVY_ENV_MIRROR="
 if defined ENVY_MIRROR set "ENVY_ENV_MIRROR=%ENVY_MIRROR%"
-set "ENVY_FALLBACK_VERSION=0.9.1"
+set "ENVY_FALLBACK_VERSION=0.10.0"
 set "ENVY_MIN_DIRECTIVE_VERSION=0.2.0"
 
 REM The `@envy` keys this script reads into ENVY_D_<key>.
@@ -138,6 +143,15 @@ call :is_absolute
 if not errorlevel 1 set "ENVY_SHARED_CACHE=!LOCALAPPDATA!\envy"
 :shared_cache_set
 
+REM Refused here, before any network, as envy would; an outranking marker is no excuse.
+REM Compared case-sensitively, as envy compares it.
+if "!ENVY_CACHE_MODE_OVERRIDE!"=="" goto :mode_override_ok
+if "!ENVY_CACHE_MODE_OVERRIDE!"=="local" goto :mode_override_ok
+if "!ENVY_CACHE_MODE_OVERRIDE!"=="shared" goto :mode_override_ok
+echo ERROR: ENVY_CACHE_MODE_OVERRIDE must be "local" or "shared", got: '!ENVY_CACHE_MODE_OVERRIDE!' >&2
+exit /b 1
+:mode_override_ok
+
 REM @envy state-dir, else the manifest's own directory -- never `.envy`, which sits inside
 REM the default local tree `.envy\cache` and would let a cache wipe erase the marker.
 set "ENVY_STATE_DIR=!ENVY_MANIFEST_DIR!"
@@ -155,6 +169,7 @@ REM below, so it is remembered separately.
 if exist "!ENVY_STATE_DIR!\.envy-cache-local" set "ENVY_MODE=local"
 if not defined ENVY_MODE if exist "!ENVY_STATE_DIR!\.envy-cache-shared" set "ENVY_MODE=shared"
 if defined ENVY_MODE set "ENVY_MODE_FROM_MARKER=1"
+if not defined ENVY_MODE set "ENVY_MODE=!ENVY_CACHE_MODE_OVERRIDE!"
 if not defined ENVY_MODE if defined ENVY_CACHE_MODE set "ENVY_MODE=!ENVY_CACHE_MODE!"
 if not defined ENVY_MODE if defined ENVY_CACHE_LOCAL set "ENVY_MODE=local"
 if not defined ENVY_MODE set "ENVY_MODE=shared"
@@ -178,15 +193,9 @@ for %%I in ("!ENVY_CACHE!") do set "ENVY_CACHE=%%~fI"
 
 :cache_resolved
 
-if "!ENVY_VERSION!"=="" (
-    set "ENVY_LATEST_FILE=!ENVY_CACHE!\envy\latest"
-    if exist "!ENVY_LATEST_FILE!" (
-        set /p ENVY_LATEST_VER=<"!ENVY_LATEST_FILE!"
-        if defined ENVY_LATEST_VER (
-            if exist "!ENVY_CACHE!\envy\!ENVY_LATEST_VER!\envy.exe" set "ENVY_VERSION=!ENVY_LATEST_VER!"
-        )
-    )
-)
+if not "!ENVY_VERSION!"=="" goto :version_resolved
+REM The newest this cache holds.
+for /d %%D in ("!ENVY_CACHE!\envy\*") do call :newer_held "%%~nxD"
 if not "!ENVY_VERSION!"=="" goto :version_resolved
 
 REM 'envy mirror-envy' writes `latest` at the mirror root, so a private mirror answers.
@@ -370,11 +379,18 @@ REM These name a tree other than this launcher's (--local and --shared only `cac
 REM so a pass here would fill the wrong one: such a command runs from TEMP.
 REM cmd splits `--flag=value` at the `=`, so the bare names catch both spellings.
 set "ENVY_BIN=!ENVY_TEMP_DIR!\envy.exe"
-set "ENVY_SCAN=1"
-for %%A in (%*) do if defined ENVY_SCAN (
-    if "%%~A"=="--" set "ENVY_SCAN="
-    for %%O in (--local --shared --cache-root --project) do if "%%~A"=="%%O" goto :run
-)
+REM One argument at a time: an unquoted `)` ends the set of a FOR over them all. The # hides
+REM a help switch from SET. These two skip it: `shift` would move what :run reads of them.
+for %%V in (activate deactivate) do if /i "%~1"=="%%V" goto :scanned
+:scan
+set ENVY_ARG=#%1
+if "!ENVY_ARG!"=="#" goto :scanned
+set "ENVY_ARG=!ENVY_ARG:"=!"
+if "!ENVY_ARG!"=="#--" goto :scanned
+for %%O in (--local --shared --cache-root --project) do if "!ENVY_ARG!"=="#%%O" goto :run
+shift /1
+goto :scan
+:scanned
 REM Install pass: the download places itself by the project's rules and prints where; the
 REM installed copy runs. Nothing printed (unwritable, refused, too old): run from TEMP.
 set "ENVY_DEPLOYED="
@@ -493,8 +509,37 @@ if "!ENVY_ABS:~1,2!"==":\" exit /b 0
 if "!ENVY_ABS:~1,2!"==":/" exit /b 0
 exit /b 1
 
+REM :version_lt -- errorlevel 0 when ENVY_LO is older than ENVY_HI, both MAJOR.MINOR.PATCH;
+REM else 1. Field-wise integer compare: 0.10.0 > 0.2.0. `call` only.
+:version_lt
+for /f "tokens=1-6 delims=." %%a in ("!ENVY_LO!.!ENVY_HI!") do (
+    if %%a LSS %%d exit /b 0
+    if %%a GTR %%d exit /b 1
+    if %%b LSS %%e exit /b 0
+    if %%b GTR %%e exit /b 1
+    if %%c LSS %%f exit /b 0
+)
+exit /b 1
+
+REM :newer_held -- ENVY_VERSION becomes %1, a directory in this cache's envy\, if that holds
+REM a usable envy newer than it. `call` only.
+:newer_held
+set "ENVY_V=%~1"
+call :is_version
+if errorlevel 1 exit /b 0
+call :usable "!ENVY_CACHE!\envy\!ENVY_V!\envy.exe"
+if not defined ENVY_BIN_OK exit /b 0
+if not defined ENVY_VERSION goto :newer_held_yes
+set "ENVY_LO=!ENVY_VERSION!"
+set "ENVY_HI=!ENVY_V!"
+call :version_lt
+if errorlevel 1 exit /b 0
+:newer_held_yes
+set "ENVY_VERSION=!ENVY_V!"
+exit /b 0
+
 REM :guard_directive_version -- errorlevel 1 when the resolved envy predates the cache
-REM directives this manifest uses. Field-wise integer compare: 0.10.0 > 0.2.0. `call` only.
+REM directives this manifest uses. `call` only.
 :guard_directive_version
 set "ENVY_V=!ENVY_MIN_DIRECTIVE_VERSION!"
 call :is_version
@@ -502,17 +547,10 @@ if errorlevel 1 exit /b 0
 set "ENVY_V=!ENVY_VERSION!"
 call :is_version
 if errorlevel 1 exit /b 0
-for /f "tokens=1-3 delims=." %%x in ("!ENVY_VERSION!") do (
-    set "ENVY_A1=%%x" & set "ENVY_A2=%%y" & set "ENVY_A3=%%z"
-)
-for /f "tokens=1-3 delims=." %%x in ("!ENVY_MIN_DIRECTIVE_VERSION!") do (
-    set "ENVY_B1=%%x" & set "ENVY_B2=%%y" & set "ENVY_B3=%%z"
-)
-set "ENVY_OLD="
-if !ENVY_A1! LSS !ENVY_B1! set "ENVY_OLD=1"
-if not defined ENVY_OLD if !ENVY_A1! EQU !ENVY_B1! if !ENVY_A2! LSS !ENVY_B2! set "ENVY_OLD=1"
-if not defined ENVY_OLD if !ENVY_A1! EQU !ENVY_B1! if !ENVY_A2! EQU !ENVY_B2! if !ENVY_A3! LSS !ENVY_B3! set "ENVY_OLD=1"
-if not defined ENVY_OLD exit /b 0
+set "ENVY_LO=!ENVY_VERSION!"
+set "ENVY_HI=!ENVY_MIN_DIRECTIVE_VERSION!"
+call :version_lt
+if errorlevel 1 exit /b 0
 echo ERROR: !ENVY_MANIFEST! uses '@envy cache-local'/'cache-mode'/'state-dir', added in envy >&2
 echo        !ENVY_MIN_DIRECTIVE_VERSION!, but resolves envy !ENVY_VERSION!. That envy ignores them >&2
 echo        and would silently use the shared cache. Raise or remove the '@envy version' pin. >&2
@@ -557,6 +595,11 @@ if not defined ENVY_HASH_OUT exit /b 0
 if "!ENVY_HASH_OUT:~63,1!"=="" set "ENVY_HASH_OUT="
 if defined ENVY_HASH_OUT if not "!ENVY_HASH_OUT:~64!"=="" set "ENVY_HASH_OUT="
 exit /b 0
+
+REM From the first lines, before delayed expansion.
+:bang_path
+echo ERROR: envy.bat cannot run from a path containing '!': "%ENVY_DIR%" >&2
+exit /b 1
 
 REM --project ahead of the caller's argv: this script belongs to one project; take_last
 REM means a hand-typed --project wins. The dot keeps %~dp0's backslash off the quote.

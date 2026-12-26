@@ -4,11 +4,10 @@
 -- ENVY_CACHE_ROOT opts into a shared cache.
 
 -- @envy schema "1"
--- @envy version "0.9.1"
--- @envy sha256sums "1d02da4d793c1e0da1acd19dff75123d6ae107f8b7872f0e2453d72dee0eca27"
+-- @envy version "0.10.0"
+-- @envy sha256sums "65390fae69978ff9ede62a041d03f558dc8bcaece41016768af6ecb59bc69d4a"
 -- @envy bin "bin"
 -- @envy cache-local "build/envy-cache"
--- @envy deploy "true"
 -- @envy platforms "all"
 -- @envy root "true"
 
